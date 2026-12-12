@@ -1,22 +1,17 @@
 {
   "name": "dataflow",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc --noEmit && vite build",
+    "build:wasm": "cargo build --manifest-path src-tauri/crates/dataflow-wasm/Cargo.toml --target wasm32-unknown-unknown --release && mkdir -p public && cp src-tauri/target/wasm32-unknown-unknown/release/dataflow_wasm.wasm public/dataflow_wasm.wasm",
+    "build:viewer": "vite build --config vite.config.viewer.ts",
     "preview": "vite preview",
-    "tauri": "tauri",
-    "build:sidecar-win": "powershell -ExecutionPolicy Bypass -File ./scripts/build-sidecar.ps1",
-    "build:sidecar-win-bat": "./scripts/build-sidecar.bat",
-    "build:sidecar-unix": "bash ./scripts/build-sidecar.sh",
-    "build:sidecar": "node -e \"process.platform === 'win32' ? require('child_process').execSync('bun run build:sidecar-win') : require('child_process').execSync('bun run build:sidecar-unix')\"",
-    "build:sidecar-bat": "node -e \"process.platform === 'win32' ? require('child_process').execSync('bun run build:sidecar-win-bat') : require('child_process').execSync('bun run build:sidecar-unix')\"",
-    "build:app": "node ./scripts/build.js",
-    "build:simple": "node ./scripts/build-simple.js",
-    "build:fast": "npm run fix:line-endings && npm run build:simple",
-    "fix:line-endings": "node ./scripts/fix-line-endings.js"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.1.4",
@@ -24,18 +19,19 @@
     "@tauri-apps/plugin-dialog": "~2",
     "@tauri-apps/plugin-fs": "~2",
     "@tauri-apps/plugin-opener": "^2",
-    "@tauri-apps/plugin-shell": "~2",
+    "lucide-react": "^0.511.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tailwindcss": "^4.1.4"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.5.0",
-    "@tauri-apps/cli-darwin-arm64": "^2.5.0",
     "@types/react": "^18.3.1",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "~5.6.2",
-    "vite": "^6.0.3"
+    "vite": "^6.0.3",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^3.1.3"
   }
 }

@@ -1,160 +1,130 @@
-// Prevents additional console window on Windows in release, DO NOT REMOVE!!
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+pub mod html_export;
 
-use serde_json::{json, Value};
-use std::fs;
+pub use dataflow_core::{dialect, graph, models, parsers, samples};
+
+use dataflow_core::graph::{
+    generate_drop_script as build_drop_script, merge_graphs, paths_between as find_paths_between,
+    render_mermaid, trace_column_lineage as compute_column_trace,
+};
+use dataflow_core::models::{
+    ColumnTraceResult, DataFlowGraph, Dialect, PathsBetweenResult, SampleDataset,
+};
+use dataflow_core::parsers::{parse_content, parse_directory, parse_file};
+use dataflow_core::samples::get_samples;
 use std::path::Path;
-use std::process::Command;
-use tauri::AppHandle;
-use which;
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UvKind {
-    Uv,
-    Uvx,
-}
-
-fn find_uvx_in_path() -> Option<std::path::PathBuf> {
-    // Try to find uvx in PATH
-    let candidates = if cfg!(windows) {
-        vec!["uvx.exe", "uvx"]
-    } else {
-        vec!["uvx"]
-    };
-    for exe in candidates {
-        if let Ok(path) = which::which(exe) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn ensure_uvx_exists(uv_dir: &Path) -> Result<std::path::PathBuf, String> {
-    // 1. Check PATH first
-    if let Some(path) = find_uvx_in_path() {
-        return Ok(path);
-    }
-
-    let uvx_bin = if cfg!(windows) {
-        uv_dir.join("uvx.exe")
-    } else {
-        uv_dir.join("uvx")
-    };
-
-    if uvx_bin.exists() {
-        return Ok(uvx_bin.clone());
-    }
-
-    // Create the directory if it doesn't exist
-    if !uv_dir.exists() {
-        fs::create_dir_all(uv_dir).map_err(|e| e.to_string())?;
-    }
-
-    // Try curl
-    if !cfg!(windows) {
-        let install_script = format!(
-            "cd {} && curl -LsSf https://astral.sh/uv/install.sh | sh",
-            uv_dir.display()
-        );
-        let status = Command::new("sh").arg("-c").arg(&install_script).status();
-        if let Ok(status) = status {
-            if uvx_bin.exists() && status.success() {
-                return Ok(uvx_bin.clone());
-            }
-        }
-
-        // Try wget
-        let install_script = format!(
-            "cd {} && wget -qO- https://astral.sh/uv/install.sh | sh",
-            uv_dir.display()
-        );
-        let status = Command::new("sh").arg("-c").arg(&install_script).status();
-        if let Ok(status) = status {
-            if uvx_bin.exists() && status.success() {
-                return Ok(uvx_bin.clone());
-            }
-        }
-    }
-
-    // Windows-specific: try PowerShell irm
-    #[cfg(windows)]
-    {
-        let install_script = format!(
-            "cd {} ; powershell -ExecutionPolicy ByPass -c \"irm https://astral.sh/uv/install.ps1 | iex\"",
-            uv_dir.display()
-        );
-        let status = Command::new("cmd").args(["/C", &install_script]).status();
-        if let Ok(status) = status {
-            if uvx_bin.exists() && status.success() {
-                return Ok(uvx_bin.clone());
-            }
-        }
-    }
-
-    // Windows-specific: try winget install astral-sh.uv
-    #[cfg(windows)]
-    {
-        let status = Command::new("winget")
-            .args(["install", "--id", "astral-sh.uv", "-e"])
-            .status();
-        if let Ok(status) = status {
-            // After install, try to find in PATH again
-            if let Some(path) = find_uvx_in_path() {
-                return Ok(path);
-            }
-            if uvx_bin.exists() && status.success() {
-                return Ok(uvx_bin.clone());
-            }
-        }
-    }
-
-    // Try cargo as fallback
-    let status = Command::new("cargo")
-        .args([
-            "install",
-            "--git",
-            "https://github.com/astral-sh/uv",
-            "uv",
-            "--root",
-            uv_dir.to_str().unwrap(),
-        ])
-        .status();
-    if let Ok(status) = status {
-        if uvx_bin.exists() && status.success() {
-            return Ok(uvx_bin.clone());
-        }
-    }
-
-    // Final check: PATH
-    if let Some(path) = find_uvx_in_path() {
-        return Ok(path);
-    }
-
-    Err("Failed to install or locate uvx with all available methods".to_string())
+fn get_sample_datasets() -> Vec<SampleDataset> {
+    get_samples()
 }
 
 #[tauri::command]
-async fn generate_flow(app: AppHandle, metadata_path: String) -> Result<Value, String> {
-    use reqwest::Client;
-    // Simply call the already-running sidecar at port 8000
-    let client = Client::new();
-    let response = client
-        .post("http://127.0.0.1:8000/generate")
-        .json(&serde_json::json!({ "metadata_path": metadata_path }))
-        .send()
-        .await
-        .map_err(|e| format!("Failed to communicate with sidecar: {}", e))?;
-    let result: Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse sidecar response: {}", e))?;
-    Ok(result)
+fn parse_path(path: String, dialect: Option<String>) -> Result<DataFlowGraph, String> {
+    let resolved_dialect = dialect
+        .as_deref()
+        .map(Dialect::from_str_opt)
+        .unwrap_or(Dialect::Auto);
+    let p = Path::new(&path);
+    if p.is_dir() {
+        parse_directory(p, resolved_dialect)
+    } else {
+        parse_file(p, resolved_dialect)
+    }
+}
+
+#[tauri::command]
+fn parse_paths(paths: Vec<String>, dialect: Option<String>) -> Result<DataFlowGraph, String> {
+    if paths.is_empty() {
+        return Err("No paths provided.".to_string());
+    }
+    let resolved_dialect = dialect
+        .as_deref()
+        .map(Dialect::from_str_opt)
+        .unwrap_or(Dialect::Auto);
+    let mut merged: Option<DataFlowGraph> = None;
+    for raw_path in paths {
+        let p = Path::new(&raw_path);
+        let graph = if p.is_dir() {
+            parse_directory(p, resolved_dialect)?
+        } else {
+            parse_file(p, resolved_dialect)?
+        };
+        merged = Some(match merged {
+            None => graph,
+            Some(prev) => merge_graphs(prev, graph),
+        });
+    }
+    merged.ok_or_else(|| "Unable to parse provided paths.".to_string())
+}
+
+#[tauri::command]
+fn parse_sql_text(
+    content: String,
+    dialect: Option<String>,
+    source_name: Option<String>,
+) -> Result<DataFlowGraph, String> {
+    let resolved_dialect = dialect
+        .as_deref()
+        .map(Dialect::from_str_opt)
+        .unwrap_or(Dialect::Auto);
+    let source = source_name.unwrap_or_else(|| "pasted_sql".to_string());
+    parse_content(&content, resolved_dialect, &source)
+}
+
+#[tauri::command]
+fn export_html(
+    graph: DataFlowGraph,
+    title: Option<String>,
+    theme: Option<String>,
+    focus: Option<Vec<String>>,
+) -> Result<String, String> {
+    html_export::render_html(
+        &graph,
+        title.as_deref(),
+        theme.as_deref(),
+        &focus.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+fn export_mermaid(graph: DataFlowGraph, direction: Option<String>) -> String {
+    render_mermaid(&graph, direction.as_deref().unwrap_or("LR"))
+}
+
+#[tauri::command]
+fn generate_drop_script(
+    graph: DataFlowGraph,
+    targets: Vec<String>,
+    cascade: Option<bool>,
+    include_dependents: Option<bool>,
+    dialect: Option<String>,
+) -> Result<String, String> {
+    let resolved_dialect = dialect.as_deref().map(Dialect::from_str_opt);
+    Ok(build_drop_script(
+        &graph,
+        &targets,
+        cascade.unwrap_or(false),
+        include_dependents.unwrap_or(true),
+        resolved_dialect,
+    ))
+}
+
+#[tauri::command]
+fn trace_column_lineage(
+    graph: DataFlowGraph,
+    node_id: String,
+    column_name: String,
+) -> ColumnTraceResult {
+    compute_column_trace(&graph, &node_id, &column_name)
+}
+
+#[tauri::command]
+fn paths_between(
+    graph: DataFlowGraph,
+    start_id: String,
+    end_id: String,
+) -> PathsBetweenResult {
+    find_paths_between(&graph, &start_id, &end_id)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -162,8 +132,150 @@ pub fn run(context: tauri::Context) {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![generate_flow])
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![
+            get_sample_datasets,
+            parse_path,
+            parse_paths,
+            parse_sql_text,
+            export_html,
+            export_mermaid,
+            generate_drop_script,
+            trace_column_lineage,
+            paths_between,
+        ])
         .run(context)
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dataflow_core::models::{EdgeKind, NodeType};
+
+    #[test]
+    fn parses_denodo_four_layer_architecture_and_columns() {
+        let samples = get_samples();
+        let denodo = samples.iter().find(|s| s.id == "denodo_enterprise").unwrap();
+        let g = parse_content(&denodo.content, Dialect::Denodo, "enterprise.vql").unwrap();
+        assert_eq!(g.version, "2.1");
+
+        let ds = g.nodes.iter().find(|n| n.id == "raw_erp.ds_postgres_erp").unwrap();
+        assert_eq!(ds.node_type, NodeType::Datasource);
+
+        let wrap = g.nodes.iter().find(|n| n.id == "raw_erp.w_customers").unwrap();
+        assert_eq!(wrap.node_type, NodeType::Wrapper);
+
+        let bv = g.nodes.iter().find(|n| n.id == "raw_erp.t_customers").unwrap();
+        assert_eq!(bv.node_type, NodeType::BaseView);
+        assert!(bv.columns.iter().any(|c| c.name == "email"));
+
+        assert!(g
+            .edges
+            .iter()
+            .any(|e| e.source == "raw_erp.w_customers" && e.target == "raw_erp.t_customers" && e.kind == EdgeKind::WrapperSource));
+        assert!(g
+            .edges
+            .iter()
+            .any(|e| e.kind == EdgeKind::Association));
+        assert!(g
+            .edges
+            .iter()
+            .any(|e| e.kind == EdgeKind::Implementation));
+    }
+
+    #[test]
+    fn traces_postgres_pk_fk_and_column_lineage() {
+        let samples = get_samples();
+        let pg = samples.iter().find(|s| s.id == "postgres_ecommerce").unwrap();
+        let g = parse_content(&pg.content, Dialect::Postgres, "ecom.sql").unwrap();
+
+        let orders = g.nodes.iter().find(|n| n.id == "raw.orders").unwrap();
+        let id_col = orders.columns.iter().find(|c| c.name == "id").unwrap();
+        assert!(id_col.is_pk);
+        let cust_col = orders.columns.iter().find(|c| c.name == "customer_id").unwrap();
+        assert!(cust_col.is_fk);
+        let amt_col = orders.columns.iter().find(|c| c.name == "amount").unwrap();
+        assert_eq!(amt_col.description, "Gross order amount before tax");
+
+        let fk_edge = g
+            .edges
+            .iter()
+            .find(|e| e.source == "raw.customers" && e.target == "raw.orders" && e.kind == EdgeKind::ForeignKey)
+            .unwrap();
+        assert!(fk_edge
+            .column_lineage
+            .iter()
+            .any(|m| m.source_column == "id" && m.target_column == "customer_id" && m.transform == "join_key"));
+
+        let trace = compute_column_trace(&g, "reporting.v_executive_summary", "total_revenue");
+        assert!(trace.nodes.iter().any(|[nid, col]| nid == "raw.orders" && col == "amount"));
+        assert!(trace.edges.iter().any(|e| e.transform == "aggregation"));
+
+        let paths = find_paths_between(&g, "raw.orders", "reporting.v_executive_summary");
+        assert!(paths.node_ids.contains(&"analytics.mv_daily_sales".to_string()));
+    }
+
+    #[test]
+    fn tracks_use_and_set_search_path() {
+        let sql = r#"
+SET search_path TO finance, public;
+CREATE TABLE raw_tx (id INT PRIMARY KEY, amount NUMERIC);
+CREATE VIEW daily_tx AS SELECT id, SUM(amount) AS total FROM raw_tx GROUP BY id;
+"#;
+        let g = parse_content(sql, Dialect::Postgres, "session.sql").unwrap();
+        assert!(g.nodes.iter().any(|n| n.id == "finance.raw_tx"));
+        assert!(g.nodes.iter().any(|n| n.id == "finance.daily_tx"));
+    }
+
+    #[test]
+    fn parses_dbt_manifest_semantic_layer_and_sql_lineage() {
+        let samples = get_samples();
+        let dbt = samples.iter().find(|s| s.id == "dbt_manifest").unwrap();
+        let g = parse_content(&dbt.content, Dialect::Dbt, "manifest.json").unwrap();
+
+        assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtSemanticModel));
+        assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtMetric));
+        assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtExposure));
+
+        let trace = compute_column_trace(&g, "model.shop.fct_customer_ltv", "ltv");
+        assert!(trace
+            .nodes
+            .iter()
+            .any(|[nid, col]| nid == "source.shop.raw.orders" && col == "amount_cents"));
+    }
+
+    #[test]
+    fn parses_dbt_sql_jinja_vars_and_kwargs() {
+        let sql = r#"
+{% set tbl = 'orders' %}
+{{ config(materialized='table', schema='marts') }}
+WITH base AS (
+    SELECT id, amount FROM {{ source('raw', tbl) }}
+)
+SELECT id, SUM(amount) AS total
+FROM base
+JOIN {{ ref(model_name='dim_customers') }} c ON base.id = c.order_id
+GROUP BY id
+"#;
+        let g = parse_content(sql, Dialect::Dbt, "marts.sql").unwrap();
+        assert!(g.nodes.iter().any(|n| n.id == "source.dbt.raw.orders"));
+        assert!(g.nodes.iter().any(|n| n.id == "model.dbt.dim_customers"));
+        assert!(g.nodes.iter().any(|n| n.node_type == NodeType::Cte));
+    }
+
+    #[test]
+    fn renders_html_and_mermaid() {
+        let samples = get_samples();
+        let pg = samples.iter().find(|s| s.id == "postgres_ecommerce").unwrap();
+        let g = parse_content(&pg.content, Dialect::Postgres, "pg.sql").unwrap();
+        let html = html_export::render_html(&g, Some("Test <App>"), Some("dark"), &[]).unwrap();
+        assert!(html.contains("Test &lt;App&gt;"));
+        assert!(html.contains(r#"<script id="dataflow-payload" type="application/json">"#));
+        assert!(!html.contains("__DATAFLOW_PAYLOAD__"));
+        assert!(!html.contains("https://cdn.") && !html.contains("https://unpkg."));
+
+        let mermaid = render_mermaid(&g, "LR");
+        assert!(mermaid.starts_with("flowchart LR"));
+    }
 }

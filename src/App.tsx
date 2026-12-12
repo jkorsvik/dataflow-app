@@ -1,273 +1,700 @@
-import React, { useState, useEffect } from "react";
-import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
-import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs';
-import { downloadDir } from "@tauri-apps/api/path";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import { DropScriptModal } from "./components/DropScriptModal";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { LineageCanvas } from "./components/LineageCanvas";
+import { PasteSqlModal } from "./components/PasteSqlModal";
+import { SearchPalette } from "./components/SearchPalette";
+import { Sidebar } from "./components/Sidebar";
+import { TopBar } from "./components/TopBar";
+import { WelcomeView } from "./components/WelcomeView";
+import type { LayoutResult } from "./canvas/layout";
+import type { CanvasVisualState } from "./canvas/renderer";
+import { exportLayoutToSvg, renderLayoutToPngBlob } from "./canvas/svgExport";
+import {
+  exportHtml,
+  exportMermaid,
+  generateDropScript,
+  getSampleDatasets,
+  isTauriRuntime,
+  parsePath,
+  parseSqlText,
+  pathsBetweenRpc,
+  pickAndParseSource,
+  saveBlobOutput,
+  saveTextOutput,
+  traceColumnLineageRpc,
+} from "./lib/backend";
+import {
+  applyEditsToGraph,
+  computeDropScript,
+  filterAndFocusGraph,
+  renderMermaid,
+} from "./lib/graphUtils";
+import type {
+  ColumnTraceResult,
+  DataFlowGraph,
+  Dialect,
+  EditState,
+  FilterState,
+  PathsBetweenResult,
+  SampleDataset,
+} from "./types/graph";
 
-// ErrorBoundary component for catching render errors
-class ErrorBoundary extends React.Component<any, { hasError: boolean; error: any }> {
-  constructor(props: any) {
-    super(props);
-    this.state = { hasError: false, error: null };
-  }
-  static getDerivedStateFromError(error: any) {
-    return { hasError: true, error };
-  }
-  componentDidCatch(error: any, errorInfo: any) {
-    // Log error to console
-    console.error('ErrorBoundary caught:', error, errorInfo);
-  }
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div style={{ color: 'red', padding: 24 }}>
-          <h2>Something went wrong in the UI.</h2>
-          <pre>{String(this.state.error)}</pre>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
+const EMPTY_EDITS: EditState = {
+  droppedIds: [],
+  addedNodes: [],
+  addedEdges: [],
+  removedEdges: [],
+};
 
-const App: React.FC = () => {
-  const [metadataPath, setMetadataPath] = useState<string | null>(null);
-  const [iframeUrl, setIframeUrl] = useState<string | null>(null);
-  const [htmlContent, setHtmlContent] = useState<string | null>(null);
-  const [status, setStatus] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
+const DEFAULT_FILTERS: FilterState = {
+  showCtes: true,
+  hideOrphans: false,
+  highlightCycles: false,
+  types: [],
+  database: "",
+  folder: "",
+  mainDb: "",
+  layout: "LR",
+  groupBySchema: true,
+  showColumnEdges: false,
+  zenMode: false,
+};
 
-  const handleSelectMetadata = async () => {
-    const selected = await open({
-      multiple: false,
-      filters: [
-        {
-          name: "Metadata",
-          extensions: [
-            "json",
-            "sql",
-            "vql",
-            "ddl",
-            "dbml",
-            "csv",
-            "tsv",
-            "txt"
-          ]
-        }
-      ],
-    });
-    if (typeof selected === "string") {
-      setMetadataPath(selected);
-      setStatus(`Selected metadata: ${selected}`);
-      setError(null); // Clear any previous errors
-    }
-  };
+export function App() {
+  const [samples, setSamples] = useState<SampleDataset[]>([]);
+  const [rawGraph, setRawGraph] = useState<DataFlowGraph | null>(null);
+  const [sourceInput, setSourceInput] = useState<{
+    kind: "path" | "text";
+    value: string;
+    label: string;
+  } | null>(null);
+  const [selectedDialect, setSelectedDialect] = useState<Dialect>("auto");
+  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [focusIds, setFocusIds] = useState<string[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [columnTrace, setColumnTrace] = useState<ColumnTraceResult | null>(null);
+  const [pathTrace, setPathTrace] = useState<PathsBetweenResult | null>(null);
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
+  const [collapsedSchemas, setCollapsedSchemas] = useState<Set<string>>(new Set());
+  const [autoExpandColumns, setAutoExpandColumns] = useState(false);
+  const [fitSeq, setFitSeq] = useState(0);
+  const [centerRequest, setCenterRequest] = useState<{ id: string; seq: number } | null>(null);
 
-  const handleGenerateFlow = async () => {
-    if (!metadataPath) {
-      setStatus("Please select a metadata file first.");
-      return;
-    }
-    setStatus("Generating flow diagram... (Starting Python sidecar)");
-    setError(null);
-    setIframeUrl(null);
-    setHtmlContent(null);
-    try {
-      const result = await invoke<any>("generate_flow", {
-        metadata_path: metadataPath,
-      });
+  const [edits, setEdits] = useState<EditState>(EMPTY_EDITS);
+  const [undoStack, setUndoStack] = useState<EditState[]>([]);
+  const [isDark, setIsDark] = useState<boolean>(() =>
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches,
+  );
 
-      console.log('Received result from backend:', result);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [dropModalOpen, setDropModalOpen] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
-      // Check if we got a successful response or error
-      if (result.success === false) {
-        setError(result.error || "Unknown error occurred");
-        setStatus("Error generating flow diagram. See error details.");
-        return;
-      }
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-      const htmlPath = result.html_path as string;
-      console.log('Received HTML path from backend:', htmlPath);
-
-      // Read the HTML content
-      const content = await readTextFile(htmlPath);
-      setHtmlContent(content);
-      console.log('Read HTML content.');
-
-      const url = convertFileSrc(htmlPath);
-      console.log('Generated iframe URL:', url);
-      setIframeUrl(url);
-      setStatus(`Generated HTML at: ${htmlPath}. Displaying preview...`);
-    } catch (e: any) {
-      console.error('Error generating flow or reading file:', e);
-      setError(e?.message || String(e));
-      setStatus("Error generating flow diagram or reading output. See error details.");
-      setIframeUrl(null);
-      setHtmlContent(null);
-    }
-  };
-
-  // Function to handle download
-  const handleDownloadHtml = async () => {
-    if (!htmlContent) {
-      setStatus("No HTML content available to download.");
-      return;
-    }
-
-    try {
-      setStatus("Preparing download...");
-      const defaultPath = await downloadDir();
-      const filePath = await save({
-        title: "Save DataFlow HTML",
-        defaultPath: `${defaultPath}/dataflow_diagram.html`,
-        filters: [
-          {
-            name: "HTML Files",
-            extensions: ["html"],
-          },
-        ],
-      });
-
-      if (filePath) {
-        // Use writeTextFile to save the content
-        // Note: The `save` dialog itself doesn't write the file content directly in newer tauri-plugin-dialog versions.
-        // We need to write it manually using the chosen path.
-        await writeTextFile(filePath, htmlContent);
-        setStatus(`HTML saved to: ${filePath}`);
-      } else {
-        setStatus("Download cancelled.");
-      }
-    } catch (e: any) {
-      console.error("Error saving file:", e);
-      setError(e?.message || String(e));
-      setStatus("Error saving HTML file. See error details.");
-    }
-  };
-
-  useEffect(() => {
-    document.documentElement.style.setProperty("--titlebar-height", "0");
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.documentElement.style.removeProperty("--titlebar-height");
-      document.body.style.overflow = "";
-    };
+  const notify = useCallback((msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((cur) => (cur === msg ? null : cur)), 2600);
   }, []);
 
-  // Debugging: log state changes
   useEffect(() => {
-    console.log('metadataPath:', metadataPath);
-  }, [metadataPath]);
+    document.documentElement.classList.toggle("dark", isDark);
+  }, [isDark]);
+
   useEffect(() => {
-    console.log('status:', status);
-  }, [status]);
+    getSampleDatasets()
+      .then(setSamples)
+      .catch((e) => setErrorMsg(`Engine initialization error: ${String(e)}`));
+  }, []);
+
+  const loadGraph = useCallback(
+    (g: DataFlowGraph, input: { kind: "path" | "text"; value: string; label: string }) => {
+      setRawGraph(g);
+      setSourceInput(input);
+      setSelectedDialect(g.dialect);
+      setEdits(EMPTY_EDITS);
+      setUndoStack([]);
+      setFocusIds([]);
+      setSelectedId(null);
+      setColumnTrace(null);
+      setPathTrace(null);
+      setExpandedNodes(new Set());
+      setCollapsedSchemas(new Set());
+      setAutoExpandColumns(false);
+      setErrorMsg(null);
+      setFitSeq((s) => s + 1);
+    },
+    [],
+  );
+
+  const effectiveGraph = useMemo(() => {
+    if (!rawGraph) return null;
+    return applyEditsToGraph(rawGraph, edits);
+  }, [rawGraph, edits]);
+
+  const { nodes: visibleNodes, edges: visibleEdges } = useMemo(() => {
+    if (!effectiveGraph) return { nodes: [], edges: [] };
+    return filterAndFocusGraph(effectiveGraph, filters, focusIds, null);
+  }, [effectiveGraph, filters, focusIds]);
+
+  const selectedNode = useMemo(() => {
+    if (!effectiveGraph || !selectedId) return null;
+    return effectiveGraph.nodes.find((n) => n.id === selectedId) ?? null;
+  }, [effectiveGraph, selectedId]);
+
+  const cycleNodeIds = useMemo(() => {
+    if (!effectiveGraph) return [];
+    const set = new Set<string>();
+    for (const cyc of effectiveGraph.stats.cycles) {
+      for (const id of cyc) set.add(id);
+    }
+    return [...set];
+  }, [effectiveGraph]);
+
+  const handleOpenFile = useCallback(async () => {
+    if (isTauriRuntime()) {
+      try {
+        const g = await pickAndParseSource(selectedDialect, false);
+        if (g) loadGraph(g, { kind: "path", value: g.source, label: g.source });
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  }, [selectedDialect, loadGraph]);
+
+  const handleBrowserFileSelected = useCallback(
+    async (file: File | undefined) => {
+      if (!file) return;
+      try {
+        const content = await file.text();
+        const g = await parseSqlText(content, selectedDialect, file.name);
+        loadGraph(g, { kind: "text", value: content, label: file.name });
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [selectedDialect, loadGraph],
+  );
+
+  const handleOpenFolder = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      notify("Directory scanning requires desktop Tauri runtime; select individual files or paste SQL/manifest in web mode.");
+      return;
+    }
+    try {
+      const g = await pickAndParseSource(selectedDialect, true);
+      if (g) loadGraph(g, { kind: "path", value: g.source, label: g.source });
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }, [selectedDialect, loadGraph, notify]);
+
+  const handleLoadSample = useCallback(
+    async (sample: SampleDataset) => {
+      try {
+        const g = await parseSqlText(
+          sample.content,
+          sample.dialect as Dialect,
+          `${sample.id}.${sample.dialect === "dbt" ? "json" : sample.dialect === "denodo" ? "vql" : "sql"}`,
+        );
+        loadGraph(g, { kind: "text", value: sample.content, label: sample.name });
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [loadGraph],
+  );
+
+  const handleDialectChange = useCallback(
+    async (nextDialect: Dialect) => {
+      setSelectedDialect(nextDialect);
+      if (!sourceInput) return;
+      try {
+        const g =
+          sourceInput.kind === "path" && isTauriRuntime()
+            ? await parsePath(sourceInput.value, nextDialect)
+            : await parseSqlText(sourceInput.value, nextDialect, sourceInput.label);
+        loadGraph(g, sourceInput);
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [sourceInput, loadGraph],
+  );
+
+  const handleToggleDrop = useCallback(
+    (nodeId: string) => {
+      setUndoStack((prev) => [...prev.slice(-19), edits]);
+      setEdits((prev) => {
+        const exists = prev.droppedIds.includes(nodeId);
+        return {
+          ...prev,
+          droppedIds: exists
+            ? prev.droppedIds.filter((x) => x !== nodeId)
+            : [...prev.droppedIds, nodeId],
+        };
+      });
+    },
+    [edits],
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setEdits(last);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const handleFocusNode = useCallback((nodeId: string) => {
+    setFocusIds((prev) =>
+      prev.length === 1 && prev[0] === nodeId ? [] : [nodeId],
+    );
+    setFitSeq((s) => s + 1);
+  }, []);
+
+  const handleTraceColumn = useCallback(
+    async (nodeId: string, columnName: string) => {
+      if (!effectiveGraph) return;
+      try {
+        const res = await traceColumnLineageRpc(effectiveGraph, nodeId, columnName);
+        setPathTrace(null);
+        setColumnTrace(res);
+        setSelectedId(nodeId);
+        setExpandedNodes((prev) => {
+          const next = new Set(prev);
+          next.add(nodeId);
+          for (const [nid] of res.nodes) next.add(nid);
+          return next;
+        });
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [effectiveGraph],
+  );
+
+  const handleSelectCanvasNode = useCallback(
+    async (nodeId: string | null, opts?: { shiftKey?: boolean }) => {
+      if (!nodeId) {
+        setSelectedId(null);
+        return;
+      }
+      if (opts?.shiftKey && selectedId && selectedId !== nodeId && effectiveGraph) {
+        try {
+          let trace = await pathsBetweenRpc(effectiveGraph, selectedId, nodeId);
+          if (trace.node_ids.length === 0) {
+            trace = await pathsBetweenRpc(effectiveGraph, nodeId, selectedId);
+          }
+          if (trace.node_ids.length > 0) {
+            setColumnTrace(null);
+            setPathTrace(trace);
+            notify(`Path highlighted: ${trace.node_ids.length} nodes`);
+          } else {
+            notify(`No directed path between ${selectedId} and ${nodeId}`);
+          }
+        } catch (e) {
+          setErrorMsg(String(e));
+        }
+        return;
+      }
+      setPathTrace(null);
+      setSelectedId(nodeId);
+    },
+    [selectedId, effectiveGraph, notify],
+  );
+
+  const handleExportSvg = useCallback(
+    async (layout: LayoutResult, state: CanvasVisualState) => {
+      const svg = exportLayoutToSvg(layout, state, isDark);
+      const ok = await saveTextOutput("lineage.svg", svg, "image/svg+xml");
+      if (ok) notify("Saved vector SVG");
+    },
+    [isDark, notify],
+  );
+
+  const handleExportPng = useCallback(
+    async (layout: LayoutResult, state: CanvasVisualState) => {
+      try {
+        const blob = await renderLayoutToPngBlob(layout, state, isDark, 2);
+        saveBlobOutput("lineage_2x.png", blob);
+        notify("Saved 2x HiDPI PNG");
+      } catch (e) {
+        setErrorMsg(String(e));
+      }
+    },
+    [isDark, notify],
+  );
+
+  const latestLayoutRef = useRef<{ layout: LayoutResult; state: CanvasVisualState } | null>(null);
+
+  // Global keyboard shortcuts
   useEffect(() => {
-    console.log('error:', error);
-  }, [error]);
-  useEffect(() => {
-    console.log('iframeUrl:', iframeUrl);
-  }, [iframeUrl]);
-  useEffect(() => {
-    console.log('htmlContent:', htmlContent);
-  }, [htmlContent]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const meta = e.metaKey || e.ctrlKey;
+      const inInput =
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement;
+
+      if (meta && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (effectiveGraph) setSearchOpen(true);
+      } else if (meta && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        handleOpenFile();
+      } else if (meta && e.key === "\\") {
+        e.preventDefault();
+        setFilters((f) => ({ ...f, zenMode: !f.zenMode }));
+      } else if (!inInput && !meta && e.key.toLowerCase() === "f" && selectedId) {
+        e.preventDefault();
+        handleFocusNode(selectedId);
+      } else if (!inInput && !meta && e.key === "0" && effectiveGraph) {
+        e.preventDefault();
+        setFitSeq((s) => s + 1);
+      } else if (e.key === "Escape") {
+        if (searchOpen) setSearchOpen(false);
+        else if (pasteOpen) setPasteOpen(false);
+        else if (dropModalOpen) setDropModalOpen(false);
+        else if (columnTrace || pathTrace) {
+          setColumnTrace(null);
+          setPathTrace(null);
+        } else if (selectedId) {
+          setSelectedId(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    effectiveGraph,
+    selectedId,
+    searchOpen,
+    pasteOpen,
+    dropModalOpen,
+    columnTrace,
+    pathTrace,
+    handleOpenFile,
+    handleFocusNode,
+  ]);
 
   return (
-    <ErrorBoundary>
-      <div className="flex flex-col h-screen bg-white text-gray-800 overflow-hidden">
-        <div className="flex flex-grow overflow-hidden">
-          <aside className="flex flex-col w-72 min-w-[18rem] h-full bg-gray-50 border-r border-gray-200 overflow-hidden">
-            <div className="flex items-center py-4 px-4 justify-between">
-              <h1 className="text-base font-medium text-indigo-600">DataFlow</h1>
-            </div>
-            <div className="flex-grow overflow-y-auto px-4 py-2 space-y-6">
-              <section className="space-y-3">
-                <div className="flex items-center space-x-2 mb-3">
-                  <div className="h-3 w-3 rounded-full bg-indigo-500"></div>
-                  <h2 className="text-sm font-medium text-gray-700">Generate Flow Diagram</h2>
-                </div>
-                <div className="space-y-2">
-                  <button
-                    onClick={handleSelectMetadata}
-                    className="w-full bg-gray-200 text-gray-700 p-2 rounded-md text-sm font-medium hover:bg-gray-300 transition-colors"
-                  >
-                    {metadataPath ? "Change Metadata File" : "Select Metadata File"}
-                  </button>
-                  {metadataPath && (
-                    <div className="text-xs text-gray-500 break-all">
-                      {metadataPath}
-                    </div>
-                  )}
-                </div>
-                <button
-                  onClick={handleGenerateFlow}
-                  className="w-full bg-indigo-500 text-white p-2 rounded-md text-sm font-medium hover:bg-indigo-600 transition-colors flex items-center justify-center"
-                >
-                  <svg className="h-4 w-4 mr-1.5" viewBox="0 0 20 20" fill="currentColor">
-                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" />
-                  </svg>
-                  Generate
-                </button>
-                <div className="space-y-1">
-                  <div className="flex justify-between items-center">
-                    <label className="text-xs font-medium text-gray-500">Status</label>
-                  </div>
-                  <pre className="p-2 bg-gray-50 border border-gray-200 rounded-md text-xs h-20 overflow-auto font-mono text-gray-700">
-                    {status}
-                  </pre>
-                </div>
+    <div
+      className="h-screen w-screen flex flex-col bg-[var(--df-bg)] text-[var(--df-text)] overflow-hidden"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={async (e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        const files = [...e.dataTransfer.files];
+        if (files.length === 0) return;
+        const first = files[0];
+        const tauriPath = (first as File & { path?: string }).path;
+        if (isTauriRuntime() && tauriPath) {
+          try {
+            const g = await parsePath(tauriPath, selectedDialect);
+            loadGraph(g, { kind: "path", value: g.source, label: g.source });
+          } catch (err) {
+            setErrorMsg(String(err));
+          }
+        } else {
+          await handleBrowserFileSelected(first);
+        }
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".sql,.vql,.ddl,.psql,.pgdump,.tsql,.ora,.sqlite,.bq,.duckdb,.hql,.ch,.json,.yml,.yaml"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          handleBrowserFileSelected(f);
+        }}
+      />
 
-                {error && (
-                  <div className="space-y-1">
-                    <div className="flex justify-between items-center">
-                      <label className="text-xs font-medium text-red-500">Error Details</label>
-                    </div>
-                    <pre className="p-2 bg-red-50 border border-red-200 rounded-md text-xs h-32 overflow-auto font-mono text-red-700">
-                      {error}
-                    </pre>
-                  </div>
-                )}
-              </section>
-            </div>
-          </aside>
-          <section className="flex-grow flex flex-col bg-white h-full">
-            <div className="flex items-center justify-between py-3 px-6 border-b border-gray-200 bg-gray-50">
-              <h2 className="text-sm font-medium text-gray-700">HTML Preview</h2>
-              <div className="flex items-center space-x-3">
-                {iframeUrl && htmlContent && (
-                  <button
-                    onClick={handleDownloadHtml}
-                    title="Download HTML"
-                    className="p-1 rounded hover:bg-gray-200 transition-colors"
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-gray-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                    </svg>
-                  </button>
-                )}
-                <div className="flex space-x-1.5">
-                  <div className="h-3 w-3 rounded-full bg-red-400"></div>
-                  <div className="h-3 w-3 rounded-full bg-yellow-400"></div>
-                  <div className="h-3 w-3 rounded-full bg-green-400"></div>
-                </div>
-              </div>
-            </div>
-            <div className="flex-grow bg-white relative">
-              {iframeUrl ? (
-                <iframe
-                  src={iframeUrl}
-                  className="w-full h-full border-none"
-                  title="DataFlow Preview"
-                ></iframe>
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-gray-400">
-                  {error ? "An error occurred. See error details." : "No preview available. Generate a flow diagram first."}
-                </div>
-              )}
-            </div>
-          </section>
+      <TopBar
+        hasGraph={Boolean(effectiveGraph)}
+        graphSource={effectiveGraph?.source}
+        dialect={selectedDialect}
+        onDialectChange={handleDialectChange}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        zenMode={filters.zenMode}
+        onToggleZenMode={() => setFilters((f) => ({ ...f, zenMode: !f.zenMode }))}
+        groupBySchema={filters.groupBySchema}
+        onToggleGroupBySchema={() =>
+          setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
+        }
+        focusCount={focusIds.length}
+        onClearFocus={() => {
+          setFocusIds([]);
+          setFitSeq((s) => s + 1);
+        }}
+        droppedCount={edits.droppedIds.length}
+        canUndo={undoStack.length > 0}
+        onUndo={handleUndo}
+        onOpenFile={handleOpenFile}
+        onOpenFolder={handleOpenFolder}
+        onOpenPaste={() => setPasteOpen(true)}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenDropModal={() => setDropModalOpen(true)}
+        onExportHtml={async () => {
+          if (!effectiveGraph) return;
+          try {
+            const html = await exportHtml(effectiveGraph, {
+              title: sourceInput?.label || effectiveGraph.source || "DataFlow",
+              theme: isDark ? "dark" : "light",
+              focus: focusIds,
+            });
+            if (await saveTextOutput("dataflow_lineage.html", html, "text/html")) {
+              notify("Saved standalone HTML viewer");
+            }
+          } catch (e) {
+            setErrorMsg(String(e));
+          }
+        }}
+        onExportSvg={() => {
+          if (latestLayoutRef.current) {
+            handleExportSvg(latestLayoutRef.current.layout, latestLayoutRef.current.state);
+          } else {
+            notify("Click SVG in canvas dock to export view");
+          }
+        }}
+        onExportPng={() => {
+          if (latestLayoutRef.current) {
+            handleExportPng(latestLayoutRef.current.layout, latestLayoutRef.current.state);
+          } else {
+            notify("Click PNG in canvas dock to export view");
+          }
+        }}
+        onExportMermaid={async () => {
+          if (!effectiveGraph) return;
+          const mmd = isTauriRuntime()
+            ? await exportMermaid(effectiveGraph, filters.layout)
+            : renderMermaid(effectiveGraph, filters.layout);
+          if (await saveTextOutput("lineage.mmd", mmd, "text/plain")) {
+            notify("Saved Mermaid diagram");
+          }
+        }}
+        onExportJson={async () => {
+          if (!effectiveGraph) return;
+          const json = JSON.stringify(effectiveGraph, null, 2);
+          if (await saveTextOutput("dataflow_graph.json", json, "application/json")) {
+            notify("Saved v2.1 JSON graph");
+          }
+        }}
+        onBackHome={() => {
+          setRawGraph(null);
+          setSelectedId(null);
+          setColumnTrace(null);
+          setPathTrace(null);
+        }}
+      />
+
+      {errorMsg && (
+        <div className="px-4 py-2 bg-rose-500/12 border-b border-rose-500/30 text-xs text-rose-500 flex items-center justify-between gap-3">
+          <span className="truncate">{errorMsg}</span>
+          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold hover:underline">
+            Dismiss
+          </button>
         </div>
-      </div>
-    </ErrorBoundary>
+      )}
+
+      {toastMsg && (
+        <div className="fixed bottom-16 right-4 z-50 px-3 py-2 rounded-lg bg-[var(--df-surface)] border border-[var(--df-border-strong)] shadow-xl text-xs font-medium text-[var(--df-text)]">
+          {toastMsg}
+        </div>
+      )}
+
+      {!effectiveGraph ? (
+        <WelcomeView
+          samples={samples}
+          onOpenFile={handleOpenFile}
+          onOpenFolder={handleOpenFolder}
+          onOpenPaste={() => setPasteOpen(true)}
+          onLoadSample={handleLoadSample}
+        />
+      ) : (
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {!filters.zenMode && (
+            <Sidebar
+              graph={effectiveGraph}
+              visibleNodes={visibleNodes}
+              filters={filters}
+              onFiltersChange={setFilters}
+              selectedId={selectedId}
+              droppedIds={edits.droppedIds}
+              onSelectNode={(id) => {
+                setSelectedId(id);
+                setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+              }}
+            />
+          )}
+
+          <LineageCanvasWithRef
+            onLatestLayout={(layout, state) => {
+              latestLayoutRef.current = { layout, state };
+            }}
+            nodes={visibleNodes}
+            edges={visibleEdges}
+            direction={filters.layout}
+            groupBySchema={filters.groupBySchema}
+            showColumnEdges={filters.showColumnEdges}
+            collapsedSchemas={collapsedSchemas}
+            expandedNodes={expandedNodes}
+            autoExpandColumns={autoExpandColumns}
+            selectedId={selectedId}
+            droppedIds={edits.droppedIds}
+            cycleIds={cycleNodeIds}
+            highlightCycles={filters.highlightCycles}
+            mainDb={filters.mainDb}
+            isDark={isDark}
+            columnTrace={columnTrace}
+            pathTrace={pathTrace}
+            fitSeq={fitSeq}
+            centerRequest={centerRequest}
+            onSelectNode={handleSelectCanvasNode}
+            onToggleNodeExpand={(id) =>
+              setExpandedNodes((prev) => {
+                const next = new Set(prev);
+                if (next.has(id)) next.delete(id);
+                else next.add(id);
+                return next;
+              })
+            }
+            onToggleSchemaCollapse={(schemaName) =>
+              setCollapsedSchemas((prev) => {
+                const next = new Set(prev);
+                if (next.has(schemaName)) next.delete(schemaName);
+                else next.add(schemaName);
+                return next;
+              })
+            }
+            onTraceColumn={handleTraceColumn}
+            onClearTrace={() => {
+              setColumnTrace(null);
+              setPathTrace(null);
+            }}
+            onDirectionChange={(dir) => setFilters((f) => ({ ...f, layout: dir }))}
+            onToggleGroupBySchema={() =>
+              setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
+            }
+            onToggleAutoExpandColumns={() => setAutoExpandColumns((v) => !v)}
+            onExportSvg={handleExportSvg}
+            onExportPng={handleExportPng}
+          />
+
+          {!filters.zenMode && selectedNode && (
+            <InspectorPanel
+              graph={effectiveGraph}
+              node={selectedNode}
+              isDropped={edits.droppedIds.includes(selectedNode.id)}
+              isFocused={focusIds.includes(selectedNode.id)}
+              columnTrace={columnTrace}
+              onSelectNode={(id) => {
+                setSelectedId(id);
+                setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+              }}
+              onFocusNode={handleFocusNode}
+              onToggleDrop={handleToggleDrop}
+              onTraceColumn={handleTraceColumn}
+              onClearTrace={() => {
+                setColumnTrace(null);
+                setPathTrace(null);
+              }}
+              onClose={() => setSelectedId(null)}
+            />
+          )}
+        </div>
+      )}
+
+      {effectiveGraph && (
+        <SearchPalette
+          open={searchOpen}
+          nodes={effectiveGraph.nodes}
+          onClose={() => setSearchOpen(false)}
+          onSelectNode={(id) => {
+            setSelectedId(id);
+            setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+          }}
+        />
+      )}
+
+      <PasteSqlModal
+        open={pasteOpen}
+        defaultDialect={selectedDialect}
+        onClose={() => setPasteOpen(false)}
+        onSubmit={async (sql, dialect) => {
+          try {
+            const g = await parseSqlText(sql, dialect, "pasted_sql");
+            loadGraph(g, { kind: "text", value: sql, label: "Pasted SQL" });
+          } catch (e) {
+            setErrorMsg(String(e));
+          }
+        }}
+      />
+
+      {effectiveGraph && (
+        <DropScriptModal
+          open={dropModalOpen}
+          graph={effectiveGraph}
+          edits={edits}
+          onClose={() => setDropModalOpen(false)}
+          generateScript={(g, targets, opts) =>
+            isTauriRuntime()
+              ? generateDropScript(g, targets, opts)
+              : Promise.resolve(computeDropScript(g, targets, opts))
+          }
+          onDownloadScript={(filename, content) => {
+            saveTextOutput(filename, content, "text/sql").then((ok) => {
+              if (ok) notify(`Saved ${filename}`);
+            });
+          }}
+        />
+      )}
+
+      {isDraggingFile && (
+        <div className="fixed inset-0 z-50 bg-sky-500/15 border-2 border-dashed border-[var(--df-accent)] flex items-center justify-center pointer-events-none">
+          <div className="px-5 py-3 rounded-2xl bg-[var(--df-surface)] shadow-xl text-sm font-semibold text-[var(--df-accent)]">
+            Drop SQL, VQL, or dbt manifest.json to parse
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const LineageCanvasWithRef: React.FC<
+  React.ComponentProps<typeof LineageCanvas> & {
+    onLatestLayout: (layout: LayoutResult, state: CanvasVisualState) => void;
+  }
+> = ({ onLatestLayout, onExportSvg, onExportPng, ...rest }) => {
+  return (
+    <LineageCanvas
+      {...rest}
+      onExportSvg={(layout, state) => {
+        onLatestLayout(layout, state);
+        onExportSvg(layout, state);
+      }}
+      onExportPng={(layout, state) => {
+        onLatestLayout(layout, state);
+        onExportPng(layout, state);
+      }}
+    />
   );
 };
 

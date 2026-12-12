@@ -1,132 +1,53 @@
-# DataFlow Application
+# DataFlow Desktop App
 
-A desktop application that generates flow diagrams from various metadata formats. Built with Tauri, React, and Python.
+A fast, zero-Python desktop & WebAssembly application for exploring **SQL**, **Denodo VQL**, and **dbt** table and column-level data lineage. Built with **Tauri v2**, a shared **Rust** workspace (`dataflow-core` native & `dataflow-wasm` WebAssembly), **React**, **TypeScript**, a custom **HiDPI Canvas 2D + Compound Sugiyama** layout engine, and **Tailwind CSS v4**.
+
+## Features
+
+- **Unified Native + WebAssembly Rust Engine (`dataflow-core` + `dataflow-wasm`)**: Runs identically inside Tauri desktop and in pure browser mode via `dataflow_wasm.wasm` with zero regex fallbacks or Python sidecars.
+- **15 SQL Dialects + Full Denodo VQL + dbt**: PostgreSQL (`pg_dump`), Snowflake, Redshift, BigQuery, DuckDB, Spark/Databricks, ClickHouse, Trino/Presto, MySQL, T-SQL, Oracle, SQLite, ANSI SQL, 4-layer Denodo VQL (`DATASOURCE`, `WRAPPER`, `BASE VIEW`, `VIEW`, `INTERFACE`, `ASSOCIATION`, `DATA_LOAD_QUERY`, `FOLDER`, `DESCRIPTION`), and dbt (`manifest.json`, Semantic Models & Metrics, `dbt_project.yml` directories, YAML/CSV schemas, Jinja `{% set %}`/kwargs).
+- **Column-Level Lineage & Path Tracing**: Click any inline card column or Inspector column row to trace multi-hop upstream/downstream transforms (`direct`, `expression`, `aggregation`, `join_key`), or `Shift+Click` two nodes to highlight all directed paths between them.
+- **HiDPI Canvas 2D + Compound Sugiyama Studio**:
+  - 3-tier semantic zoom, collapsible schema swimlane containers, `LR`/`TB` layout toggle, and interactive minimap navigation
+  - `⌘K` / `Ctrl+K` fuzzy search, `F` focus isolation, `0` fit view, and `Ctrl+\` Zen canvas mode
+  - 3-tab Inspector (`Overview`, searchable `Columns` with `PK`/`FK` & click-to-trace, syntax-highlighted `SQL`)
+  - `DROP` simulation with downstream blast-radius impact and reverse-topological `.sql` generation
+  - Single-file zero-CDN [`viewer.html`](src-tauri/templates/viewer.html) built via `vite-plugin-singlefile`, plus exports to Vector SVG, 2× HiDPI PNG, Mermaid, and Schema v2.1 JSON
 
 ## Prerequisites
 
-### All Platforms
-- [Python 3.10+](https://www.python.org/downloads/)
-- [Rust](https://www.rust-lang.org/tools/install)
-- [Node.js](https://nodejs.org/) (or [Bun](https://bun.sh/docs/installation))
+- [Rust](https://www.rust-lang.org/tools/install) (stable, plus `rustup target add wasm32-unknown-unknown`)
+- [Bun](https://bun.sh/) (v1.1+)
+- Platform Tauri prerequisites (e.g., WebKitGTK + GTK3 on Linux, Xcode CLT on macOS, WebView2 + VS Build Tools on Windows)
 
-### Windows-Specific Requirements
-- **⚠️ Administrator privileges** are required for installing some dependencies
-- Microsoft C++ Build Tools - [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-- WebView2 Runtime (included in Windows 10 update 1803+)
-
-### macOS-Specific Requirements
-- Xcode or Xcode Command Line Tools (`xcode-select --install`)
-
-### Linux-Specific Requirements
-- Various packages depending on your distribution (see [Tauri Prerequisites](https://tauri.app/start/prerequisites/#linux))
-
-## Installation
-We are using bun, uv, and tauri.
-### Install Bun (Recommended)
-
-#### Windows
-```powershell
-# Run in PowerShell with administrator privileges
-winget install -e --id OvenInteractive.Bun
-# Or alternatively:
-powershell -c "irm bun.sh/install.ps1 | iex"
-
-# Add to path if not automatically added
-[System.Environment]::SetEnvironmentVariable(
-    "Path",
-    [System.Environment]::GetEnvironmentVariable("Path", "User") + ";$env:USERPROFILE\.bun\bin",
-    [System.EnvironmentVariableTarget]::User
-)
-```
-
-#### macOS/Linux
-```bash
-curl -fsSL https://bun.sh/install | bash
-```
-
-### Install uv for Python dependencies (Recommended)
-
-#### Windows
-```powershell
-# Run in PowerShell with administrator privileges
-winget install -e --id astral-sh.uv
-# Or alternatively:
-pip install uv
-```
-
-#### macOS/Linux
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-## Development
-
-1. Clone the repository
-2. Install dependencies:
-```bash
-cd dataflow-app
-npm install
-```
-
-3. Run the development server:
-```bash
-npm run tauri dev
-```
-
-## Building
-
-### Simplified Build (Recommended)
-
-The simplified build script avoids most issues by using standard tools and minimizing dependencies:
+## Quick Start
 
 ```bash
-# First, fix line endings if you're having CRLF/LF issues
-npm run fix:line-endings
-
-# Run the simplified build process
-npm run build:simple
+bun install
+bun run build:wasm
+bun run tauri dev
 ```
 
-### Standard Build
-
-For the full-featured build with faster Python package management:
+Or build the desktop bundle in one command:
 
 ```bash
-npm run build:app
+bun run build:wasm && bun run build:viewer && cp dist-viewer/viewer.html src-tauri/templates/viewer.html
+bun run tauri build
 ```
 
-⚠️ **Important Note for Windows Users:** The build process will attempt to install `uv` and `Bun` if they are not already installed. This requires administrator privileges and may trigger UAC prompts. If installation succeeds, you may need to restart your terminal or IDE before these tools become available in your PATH.
+Run the frontend studio standalone in a browser (powered by `public/dataflow_wasm.wasm`):
 
-## Troubleshooting
-
-### Windows Common Issues
-
-1. **"Command not found" after installation**: Restart your terminal/IDE after installing new command-line tools
-2. **Permission errors**: Make sure to run the installers with administrator privileges
-3. **Build fails with Python errors**: Try the simplified build with `npm run build:simple` which avoids external tool dependencies
-4. **Line ending issues**: Run `npm run fix:line-endings` to ensure all files have LF line endings
-
-### If the Build Keeps Failing
-
-If you encounter persistent issues with the build process:
-
-1. Make sure Python 3.8+ is installed and in your PATH
-2. Install virtualenv manually: `pip install virtualenv`
-3. Try running the simplified build: `npm run build:simple`
-4. Check that the `src/backends` directory and `requirements.txt` exist
-5. Try running the commands manually:
-```
-# Windows
-cd dataflow-app
-python -m virtualenv scripts\python_venv
-scripts\python_venv\Scripts\activate.bat
-pip install pyinstaller
-pip install -r src\backends\requirements.txt
+```bash
+bun run build:wasm && bun run dev
 ```
 
-### macOS/Linux Common Issues
+## Verification
 
-1. **Permission errors**: You may need to use `sudo` for some installation steps
-2. **Missing dependencies**: Refer to the [Tauri Prerequisites](https://tauri.app/start/prerequisites/) for your platform
-
-
+```bash
+bun run build:wasm
+bun run build:viewer
+bun run typecheck
+bun run test
+bun run build
+cd src-tauri && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
+```
