@@ -1,24 +1,23 @@
-# Logs
+# Logs & caches
 logs
 *.log
 npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
+.vitest/
 
+# Dependencies & builds
 node_modules
 dist
 dist-ssr
+dist-viewer
 *.local
 
-# Editor directories and files
+# Rust / Tauri / WASM
+src-tauri/target/
+public/dataflow_wasm.wasm
+
+# Editor files
 .vscode/*
 !.vscode/extensions.json
 .idea
 .DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
 *.sw?

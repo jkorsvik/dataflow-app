@@ -1,0 +1,13 @@
+[package]
+name = "dataflow-wasm"
+version = "1.1.0"
+edition = "2021"
+description = "WebAssembly bridge for dataflow-core AST parsing and lineage queries"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dataflow-core = { path = "../dataflow-core", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
