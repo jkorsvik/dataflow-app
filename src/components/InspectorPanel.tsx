@@ -14,7 +14,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { NODE_TYPE_META, TRANSFORM_COLORS } from "../lib/graphUtils";
+import { getNodeDisplayMeta, TRANSFORM_COLORS } from "../lib/graphUtils";
 import { tokenizeSql, type SqlTokenKind } from "../lib/sqlHighlight";
 import type { ColumnTraceResult, DataFlowGraph, GraphNode } from "../types/graph";
 
@@ -100,7 +100,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   if (!node) return null;
 
-  const meta = NODE_TYPE_META[node.type] ?? NODE_TYPE_META.unknown;
+  const { classMeta, matMeta } = getNodeDisplayMeta(node);
   const colsCount = node.columns?.length ?? 0;
 
   return (
@@ -112,10 +112,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="flex items-center gap-1.5 flex-wrap mb-1">
               <span
                 className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded"
-                style={{ backgroundColor: `${meta.accent}22`, color: meta.accent }}
+                style={{ backgroundColor: `${classMeta.accent}22`, color: classMeta.accent }}
               >
-                {meta.label}
+                {classMeta.label}
               </span>
+              {matMeta && matMeta.short !== classMeta.short && (
+                <span
+                  className="text-[10px] font-bold font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--df-surface-2)]"
+                  style={{ color: matMeta.accent }}
+                >
+                  {matMeta.short}
+                </span>
+              )}
               {node.database && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--df-surface-2)] text-[var(--df-text-muted)]">
                   {node.database}
@@ -131,7 +139,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               {node.label}
             </h2>
             {node.full_name !== node.label && (
-              <div className="text-[11px] font-mono text-[var(--df-text-subtle)] break-all mt-0.5">
+              <div
+                className="text-[11px] font-mono text-[var(--df-text-subtle)] truncate mt-0.5"
+                title={node.full_name}
+              >
                 {node.full_name}
               </div>
             )}
@@ -241,7 +252,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="space-y-1">
                   {upstream.map(({ edge, peer }) => {
                     if (!peer) return null;
-                    const pMeta = NODE_TYPE_META[peer.type] ?? NODE_TYPE_META.unknown;
+                    const pMeta = getNodeDisplayMeta(peer).classMeta;
                     const colMapCnt = edge.column_lineage?.length ?? 0;
                     return (
                       <button
@@ -290,7 +301,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <div className="space-y-1">
                   {downstream.map(({ edge, peer }) => {
                     if (!peer) return null;
-                    const pMeta = NODE_TYPE_META[peer.type] ?? NODE_TYPE_META.unknown;
+                    const pMeta = getNodeDisplayMeta(peer).classMeta;
                     const colMapCnt = edge.column_lineage?.length ?? 0;
                     return (
                       <button

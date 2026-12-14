@@ -305,6 +305,104 @@ fn substitute_jinja_sql(
     }
 }
 
+pub fn classify_dbt_layer(
+    node_type: NodeType,
+    label: &str,
+    folder: &str,
+    schema: &str,
+    tags: &[String],
+    materialized: &str,
+) -> &'static str {
+    match node_type {
+        NodeType::DbtSource => return "source",
+        NodeType::DbtSeed => return "seed",
+        NodeType::DbtSnapshot => return "snapshot",
+        NodeType::DbtSemanticModel => return "semantic",
+        NodeType::DbtMetric => return "metric",
+        NodeType::DbtExposure => return "exposure",
+        NodeType::Cte => return "cte",
+        NodeType::DbtModel => {}
+        _ => return "model",
+    }
+
+    let base = label
+        .rsplit('.')
+        .next()
+        .unwrap_or(label)
+        .trim()
+        .to_lowercase();
+
+    let starts_with_any = |prefixes: &[&str]| prefixes.iter().any(|p| base.starts_with(p));
+    if starts_with_any(&["stg_", "stage_", "base_", "src_"]) {
+        return "staging";
+    }
+    if starts_with_any(&[
+        "rv_", "hub_", "lnk_", "link_", "sat_", "h_", "l_", "s_", "eff_sat_", "ma_sat_", "tlink_",
+    ]) {
+        return "raw_vault";
+    }
+    if starts_with_any(&["bv_", "pit_", "brg_", "bridge_"]) {
+        return "business_vault";
+    }
+    if starts_with_any(&["int_", "prep_", "wrk_", "tmp_"]) {
+        return "intermediate";
+    }
+    if starts_with_any(&["dim_"]) {
+        return "dimension";
+    }
+    if starts_with_any(&["fct_", "fact_"]) {
+        return "fact";
+    }
+    if starts_with_any(&["mart_", "dm_", "rpt_", "rep_", "obt_", "kpi_", "aggr_", "agg_"]) {
+        return "mart";
+    }
+
+    if materialized.trim().eq_ignore_ascii_case("ephemeral") {
+        return "intermediate";
+    }
+
+    let classify_text_and_tokens = |raw: &str| -> Option<&'static str> {
+        let low = raw.trim().to_lowercase();
+        if low.is_empty() {
+            return None;
+        }
+        if low.contains("raw_vault") || low.contains("rawvault") {
+            return Some("raw_vault");
+        }
+        if low.contains("business_vault") || low.contains("businessvault") {
+            return Some("business_vault");
+        }
+        for tok in low.split(['/', '\\', '.', '_', '-', ' ']).filter(|t| !t.is_empty()) {
+            match tok {
+                "raw_vault" | "rawvault" | "vault" | "rv" => return Some("raw_vault"),
+                "business_vault" | "businessvault" | "bv" => return Some("business_vault"),
+                "staging" | "stage" | "bronze" | "landing" | "raw" => return Some("staging"),
+                "intermediate" | "int" | "silver" | "prep" | "core" => return Some("intermediate"),
+                "dimensions" | "dimension" | "dim" => return Some("dimension"),
+                "facts" | "fact" | "fct" => return Some("fact"),
+                "marts" | "mart" | "reporting" | "reports" | "gold" | "presentation"
+                | "consumption" | "msmt" | "analytics" => return Some("mart"),
+                _ => {}
+            }
+        }
+        None
+    };
+
+    if let Some(layer) = classify_text_and_tokens(folder) {
+        return layer;
+    }
+    if let Some(layer) = classify_text_and_tokens(schema) {
+        return layer;
+    }
+    for tag in tags {
+        if let Some(layer) = classify_text_and_tokens(tag) {
+            return layer;
+        }
+    }
+
+    "model"
+}
+
 pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, String> {
     let manifest: Value =
         serde_json::from_str(content).map_err(|e| format!("Invalid dbt manifest JSON: {e}"))?;
@@ -327,12 +425,36 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
             } else {
                 uid.clone()
             };
-            let mut node = Node::new(uid.clone(), label.clone(), uid.clone(), NodeType::DbtSource);
-            node.database = json_str(s, "database");
-            node.schema = json_str(s, "schema");
+            let db = json_str(s, "database");
+            let schema = json_str(s, "schema");
+            let tbl_or_label = if !name.is_empty() {
+                name.clone()
+            } else {
+                label.clone()
+            };
+            let full_name = [db.as_str(), schema.as_str(), tbl_or_label.as_str()]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(".");
+            let full = if full_name.is_empty() {
+                label.clone()
+            } else {
+                full_name
+            };
+            let mut node = Node::new(uid.clone(), label.clone(), full, NodeType::DbtSource);
+            node.database = db;
+            node.schema = schema;
+            node.folder = source_name.clone();
             node.description = json_str(s, "description");
             node.tags = json_tags(s);
             node.columns = extract_json_columns(s);
+            if !source_name.is_empty() {
+                node.metadata
+                    .insert("source_name".to_string(), Value::String(source_name.clone()));
+            }
+            node.metadata
+                .insert("layer".to_string(), Value::String("source".to_string()));
             if !source_name.is_empty() && !name.is_empty() {
                 known_id_by_src.insert((source_name.to_lowercase(), name.to_lowercase()), uid.clone());
             }
@@ -359,9 +481,27 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                     nm
                 }
             };
-            let mut node = Node::new(uid.clone(), label.clone(), uid.clone(), node_type);
-            node.database = json_str(n, "database");
-            node.schema = json_str(n, "schema");
+            let db = json_str(n, "database");
+            let schema = json_str(n, "schema");
+            let alias = json_str(n, "alias");
+            let obj_name = if !alias.is_empty() {
+                alias.as_str()
+            } else {
+                label.as_str()
+            };
+            let full_name = [db.as_str(), schema.as_str(), obj_name]
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(".");
+            let full = if full_name.is_empty() {
+                label.clone()
+            } else {
+                full_name
+            };
+            let mut node = Node::new(uid.clone(), label.clone(), full, node_type);
+            node.database = db;
+            node.schema = schema;
             node.description = json_str(n, "description");
             node.tags = json_tags(n);
             node.columns = extract_json_columns(n);
@@ -371,6 +511,26 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                     node.folder = parts[1..parts.len() - 1].join("/");
                 }
             }
+            let materialized = n
+                .get("config")
+                .and_then(|c| c.get("materialized"))
+                .and_then(|m| m.as_str())
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            if !materialized.is_empty() {
+                node.metadata
+                    .insert("materialized".to_string(), Value::String(materialized.clone()));
+            }
+            let layer = classify_dbt_layer(
+                node.node_type,
+                &node.label,
+                &node.folder,
+                &node.schema,
+                &node.tags,
+                &materialized,
+            );
+            node.metadata
+                .insert("layer".to_string(), Value::String(layer.to_string()));
             let code = ["compiled_code", "compiled_sql", "raw_code", "raw_sql"]
                 .iter()
                 .map(|k| json_str(n, k))
@@ -414,6 +574,9 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                 node.description = json_str(item, "description");
                 node.tags = json_tags(item);
                 node.columns = extract_json_columns(item);
+                let layer = classify_dbt_layer(node.node_type, &node.label, "", "", &node.tags, "");
+                node.metadata
+                    .insert("layer".to_string(), Value::String(layer.to_string()));
                 let deps: Vec<String> = item
                     .get("depends_on")
                     .and_then(|d| d.get("nodes"))
@@ -699,12 +862,23 @@ fn parse_dbt_sql_with_context(
     target_node.schema = subst.config_schema;
     target_node.database = subst.config_database;
     target_node.definition = Some(content.to_string());
-    if !subst.config_materialized.is_empty() {
-        target_node.metadata.insert(
-            "materialized".to_string(),
-            Value::String(subst.config_materialized),
-        );
+    let mat_lower = subst.config_materialized.trim().to_lowercase();
+    if !mat_lower.is_empty() {
+        target_node
+            .metadata
+            .insert("materialized".to_string(), Value::String(mat_lower.clone()));
     }
+    let layer = classify_dbt_layer(
+        target_node.node_type,
+        &target_node.label,
+        &target_node.folder,
+        &target_node.schema,
+        &target_node.tags,
+        &mat_lower,
+    );
+    target_node
+        .metadata
+        .insert("layer".to_string(), Value::String(layer.to_string()));
 
     for (ref_id, ref_type, edge_kind, ref_label) in &subst.referenced_nodes {
         nodes
@@ -839,6 +1013,7 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 })
                 .collect();
         }
+        nd.metadata.insert("layer".into(), Value::String("seed".into()));
         extra_nodes.insert(uid, nd);
     }
 
@@ -872,7 +1047,12 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                         );
                         nd.database = db.clone();
                         nd.schema = schema.clone();
+                        nd.folder = sname.clone();
                         nd.description = yaml_str(tbl, "description");
+                        nd.metadata
+                            .insert("source_name".into(), Value::String(sname.clone()));
+                        nd.metadata
+                            .insert("layer".into(), Value::String("source".into()));
                         if let Some(cols) = tbl.get("columns").and_then(|c| c.as_sequence()) {
                             nd.columns = cols
                                 .iter()
@@ -911,6 +1091,16 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                         .filter(|c| !c.name.is_empty())
                         .collect();
                 }
+                let layer = classify_dbt_layer(
+                    NodeType::DbtModel,
+                    &nd.label,
+                    &nd.folder,
+                    &nd.schema,
+                    &nd.tags,
+                    "",
+                );
+                nd.metadata
+                    .insert("layer".into(), Value::String(layer.into()));
                 extra_nodes
                     .entry(uid)
                     .and_modify(|prev| prev.merge_from(nd.clone()))
@@ -931,6 +1121,8 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                     NodeType::DbtSemanticModel,
                 );
                 nd.description = yaml_str(sm, "description");
+                nd.metadata
+                    .insert("layer".into(), Value::String("semantic".into()));
                 let model_ref = yaml_str(sm, "model");
                 if !model_ref.is_empty() {
                     let subst = substitute_jinja_sql(
@@ -960,6 +1152,8 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 let uid = format!("metric.{project_name}.{mname}");
                 let mut nd = Node::new(uid.clone(), mname, uid.clone(), NodeType::DbtMetric);
                 nd.description = yaml_str(met, "description");
+                nd.metadata
+                    .insert("layer".into(), Value::String("metric".into()));
                 extra_nodes.insert(uid, nd);
             }
         }
@@ -972,6 +1166,8 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 let uid = format!("exposure.{project_name}.{ename}");
                 let mut nd = Node::new(uid.clone(), ename, uid.clone(), NodeType::DbtExposure);
                 nd.description = yaml_str(ex, "description");
+                nd.metadata
+                    .insert("layer".into(), Value::String("exposure".into()));
                 if let Some(deps) = ex.get("depends_on").and_then(|d| d.as_sequence()) {
                     for d in deps {
                         if let Some(ds) = d.as_str() {
@@ -1023,13 +1219,56 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
         } else {
             NodeType::DbtModel
         };
-        if let Ok(g) = parse_dbt_sql_with_context(&raw, &sf.to_string_lossy(), &project_name, ntype, &known_cols) {
+        if let Ok(mut g) = parse_dbt_sql_with_context(&raw, &sf.to_string_lossy(), &project_name, ntype, &known_cols) {
+            let folder = Path::new(&*rel)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .filter(|f| !f.is_empty() && f != ".")
+                .unwrap_or_default();
+            if !folder.is_empty() {
+                let target_id = format!(
+                    "{}.{project_name}.{}",
+                    if ntype == NodeType::DbtSnapshot {
+                        "snapshot"
+                    } else {
+                        "model"
+                    },
+                    sf.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+                );
+                for nd in &mut g.nodes {
+                    if nd.id == target_id && nd.folder.is_empty() {
+                        nd.folder = folder.clone();
+                    }
+                }
+            }
             base_graph = merge_graphs(base_graph, g);
         }
     }
 
     if base_graph.nodes.is_empty() {
         return Err(format!("No dbt models, sources, or seeds found in {}", dir.display()));
+    }
+    for nd in &mut base_graph.nodes {
+        let mat = nd
+            .metadata
+            .get("materialized")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !mat.is_empty() {
+            nd.metadata
+                .insert("materialized".into(), Value::String(mat.clone()));
+        }
+        let layer = classify_dbt_layer(
+            nd.node_type,
+            &nd.label,
+            &nd.folder,
+            &nd.schema,
+            &nd.tags,
+            &mat,
+        );
+        nd.metadata
+            .insert("layer".into(), Value::String(layer.into()));
     }
     base_graph.stats = compute_stats(&base_graph);
     Ok(base_graph)

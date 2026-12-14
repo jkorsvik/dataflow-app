@@ -6,9 +6,11 @@ import type {
   EdgeKind,
   EditState,
   FilterState,
+  FocusDepth,
   GraphEdge,
   GraphNode,
   GraphStats,
+  GroupByMode,
   LayoutDirection,
   NodeType,
   PathsBetweenResult,
@@ -137,6 +139,167 @@ export const NODE_TYPE_META: Record<NodeType, NodeTypeMeta> = {
   },
 };
 
+export interface ObjectClassMeta extends NodeTypeMeta {
+  key: string;
+  order: number;
+}
+
+export const OBJECT_CLASS_META: Record<string, ObjectClassMeta> = {
+  source: {
+    key: "source",
+    label: "Source",
+    short: "SRC",
+    order: 0,
+    accent: "#10b981",
+    tintDark: "rgba(16, 185, 129, 0.14)",
+    tintLight: "#d1fae5",
+  },
+  seed: {
+    key: "seed",
+    label: "Seed",
+    short: "SED",
+    order: 1,
+    accent: "#a3e635",
+    tintDark: "rgba(163, 230, 53, 0.14)",
+    tintLight: "#ecfccb",
+  },
+  snapshot: {
+    key: "snapshot",
+    label: "Snapshot",
+    short: "SNP",
+    order: 2,
+    accent: "#c084fc",
+    tintDark: "rgba(192, 132, 252, 0.15)",
+    tintLight: "#f3e8ff",
+  },
+  staging: {
+    key: "staging",
+    label: "Staging",
+    short: "STG",
+    order: 3,
+    accent: "#38bdf8",
+    tintDark: "rgba(56, 189, 248, 0.15)",
+    tintLight: "#e0f2fe",
+  },
+  raw_vault: {
+    key: "raw_vault",
+    label: "Raw Vault",
+    short: "RV",
+    order: 4,
+    accent: "#f59e0b",
+    tintDark: "rgba(245, 158, 11, 0.16)",
+    tintLight: "#fef3c7",
+  },
+  business_vault: {
+    key: "business_vault",
+    label: "Biz Vault",
+    short: "BV",
+    order: 5,
+    accent: "#fb923c",
+    tintDark: "rgba(251, 146, 60, 0.16)",
+    tintLight: "#ffedd5",
+  },
+  intermediate: {
+    key: "intermediate",
+    label: "Intermediate",
+    short: "INT",
+    order: 6,
+    accent: "#22d3ee",
+    tintDark: "rgba(34, 211, 238, 0.14)",
+    tintLight: "#cffafe",
+  },
+  dimension: {
+    key: "dimension",
+    label: "Dimension",
+    short: "DIM",
+    order: 7,
+    accent: "#60a5fa",
+    tintDark: "rgba(96, 165, 250, 0.16)",
+    tintLight: "#dbeafe",
+  },
+  fact: {
+    key: "fact",
+    label: "Fact",
+    short: "FCT",
+    order: 8,
+    accent: "#818cf8",
+    tintDark: "rgba(129, 140, 248, 0.16)",
+    tintLight: "#e0e7ff",
+  },
+  mart: {
+    key: "mart",
+    label: "Data Mart",
+    short: "MRT",
+    order: 9,
+    accent: "#a78bfa",
+    tintDark: "rgba(167, 139, 250, 0.16)",
+    tintLight: "#ede9fe",
+  },
+  semantic: {
+    key: "semantic",
+    label: "Semantic",
+    short: "SEM",
+    order: 10,
+    accent: "#6366f1",
+    tintDark: "rgba(99, 102, 241, 0.16)",
+    tintLight: "#e0e7ff",
+  },
+  metric: {
+    key: "metric",
+    label: "Metric",
+    short: "MET",
+    order: 11,
+    accent: "#facc15",
+    tintDark: "rgba(250, 204, 21, 0.15)",
+    tintLight: "#fef9c3",
+  },
+  exposure: {
+    key: "exposure",
+    label: "Exposure",
+    short: "EXP",
+    order: 12,
+    accent: "#f472b6",
+    tintDark: "rgba(244, 114, 182, 0.16)",
+    tintLight: "#fce7f3",
+  },
+  model: {
+    key: "model",
+    label: "dbt Model",
+    short: "MDL",
+    order: 13,
+    accent: "#fb923c",
+    tintDark: "rgba(251, 146, 60, 0.15)",
+    tintLight: "#ffedd5",
+  },
+  datasource: { ...NODE_TYPE_META.datasource, key: "datasource", order: 0 },
+  wrapper: { ...NODE_TYPE_META.wrapper, key: "wrapper", order: 1 },
+  base_view: { ...NODE_TYPE_META.base_view, key: "base_view", order: 2 },
+  table: { ...NODE_TYPE_META.table, key: "table", order: 3 },
+  view: { ...NODE_TYPE_META.view, key: "view", order: 5 },
+  materialized_view: { ...NODE_TYPE_META.materialized_view, key: "materialized_view", order: 8 },
+  cte: { ...NODE_TYPE_META.cte, key: "cte", order: 14 },
+  external: { ...NODE_TYPE_META.external, key: "external", order: 15 },
+  unknown: { ...NODE_TYPE_META.unknown, key: "unknown", order: 16 },
+};
+
+export interface MaterializationMeta {
+  key: string;
+  label: string;
+  short: string;
+  accent: string;
+}
+
+export const MATERIALIZATION_META: Record<string, MaterializationMeta> = {
+  table: { key: "table", label: "Table", short: "TABLE", accent: "#38bdf8" },
+  incremental: { key: "incremental", label: "Incremental", short: "INCR", accent: "#a855f7" },
+  view: { key: "view", label: "View", short: "VIEW", accent: "#10b981" },
+  materialized_view: { key: "materialized_view", label: "Mat View", short: "MV", accent: "#8b5cf6" },
+  ephemeral: { key: "ephemeral", label: "Ephemeral", short: "EPHEM", accent: "#94a3b8" },
+  dynamic_table: { key: "dynamic_table", label: "Dyn Table", short: "DYN", accent: "#06b6d4" },
+  seed: { key: "seed", label: "Seed CSV", short: "SEED", accent: "#84cc16" },
+  snapshot: { key: "snapshot", label: "Snapshot", short: "SNAP", accent: "#c084fc" },
+};
+
 export interface EdgeKindMeta {
   label: string;
   color: string;
@@ -162,9 +325,169 @@ export const TRANSFORM_COLORS: Record<string, string> = {
   join_key: "#10b981",
 };
 
+function classifyTextTokens(raw: string): string | null {
+  const low = raw.trim().toLowerCase();
+  if (!low) return null;
+  if (low.includes("raw_vault") || low.includes("rawvault")) return "raw_vault";
+  if (low.includes("business_vault") || low.includes("businessvault")) return "business_vault";
+  for (const tok of low.split(/[/\\._\-\s]+/).filter(Boolean)) {
+    if (["raw_vault", "rawvault", "vault", "rv"].includes(tok)) return "raw_vault";
+    if (["business_vault", "businessvault", "bv"].includes(tok)) return "business_vault";
+    if (["staging", "stage", "bronze", "landing", "raw"].includes(tok)) return "staging";
+    if (["intermediate", "int", "silver", "prep", "core"].includes(tok)) return "intermediate";
+    if (["dimensions", "dimension", "dim"].includes(tok)) return "dimension";
+    if (["facts", "fact", "fct"].includes(tok)) return "fact";
+    if (
+      [
+        "marts",
+        "mart",
+        "reporting",
+        "reports",
+        "gold",
+        "presentation",
+        "consumption",
+        "msmt",
+        "analytics",
+      ].includes(tok)
+    ) {
+      return "mart";
+    }
+  }
+  return null;
+}
+
+export function getNodeMaterialization(node: GraphNode): string {
+  const metaMat = String(node.metadata?.materialized ?? "")
+    .trim()
+    .toLowerCase();
+  if (metaMat) return metaMat;
+  if (node.type === "dbt_seed") return "seed";
+  if (node.type === "dbt_snapshot") return "snapshot";
+  if (node.type === "table" || node.type === "base_view") return "table";
+  if (node.type === "view") return "view";
+  if (node.type === "materialized_view") return "materialized_view";
+  return "";
+}
+
+export function getNodeObjectClass(node: GraphNode): string {
+  const metaLayer = String(node.metadata?.layer ?? "")
+    .trim()
+    .toLowerCase();
+  if (metaLayer && OBJECT_CLASS_META[metaLayer]) return metaLayer;
+
+  if (node.type === "dbt_source") return "source";
+  if (node.type === "dbt_seed") return "seed";
+  if (node.type === "dbt_snapshot") return "snapshot";
+  if (node.type === "dbt_semantic_model") return "semantic";
+  if (node.type === "dbt_metric") return "metric";
+  if (node.type === "dbt_exposure") return "exposure";
+  if (node.type === "cte") return "cte";
+
+  if (node.type === "dbt_model") {
+    const base = (node.label.split(".").pop() ?? node.label).trim().toLowerCase();
+    if (/^(stg_|stage_|base_|src_)/.test(base)) return "staging";
+    if (/^(rv_|hub_|lnk_|link_|sat_|h_|l_|s_|eff_sat_|ma_sat_|tlink_)/.test(base)) {
+      return "raw_vault";
+    }
+    if (/^(bv_|pit_|brg_|bridge_)/.test(base)) return "business_vault";
+    if (/^(int_|prep_|wrk_|tmp_)/.test(base)) return "intermediate";
+    if (base.startsWith("dim_")) return "dimension";
+    if (/^(fct_|fact_)/.test(base)) return "fact";
+    if (/^(mart_|dm_|rpt_|rep_|obt_|kpi_|aggr_|agg_)/.test(base)) return "mart";
+    if (getNodeMaterialization(node) === "ephemeral") return "intermediate";
+    for (const candidate of [node.folder, node.schema, ...(node.tags ?? [])]) {
+      const hit = classifyTextTokens(candidate);
+      if (hit) return hit;
+    }
+    return "model";
+  }
+
+  return node.type in OBJECT_CLASS_META ? node.type : "unknown";
+}
+
+export function getNodeDisplayMeta(node: GraphNode): {
+  objectClass: string;
+  classMeta: ObjectClassMeta;
+  materialization: string;
+  matMeta: MaterializationMeta | null;
+} {
+  const objectClass = getNodeObjectClass(node);
+  const classMeta =
+    OBJECT_CLASS_META[objectClass] ??
+    OBJECT_CLASS_META[node.type] ??
+    OBJECT_CLASS_META.unknown;
+  const materialization = getNodeMaterialization(node);
+  const matMeta = materialization
+    ? (MATERIALIZATION_META[materialization] ?? {
+        key: materialization,
+        label: materialization,
+        short: materialization.toUpperCase(),
+        accent: "#94a3b8",
+      })
+    : null;
+  return { objectClass, classMeta, materialization, matMeta };
+}
+
 export function nodeSchemaKey(node: GraphNode): string {
   if (node.type === "cte") return "";
   return [node.database, node.schema].filter(Boolean).join(".");
+}
+
+export function nodeClusterKey(node: GraphNode, mode: GroupByMode): string {
+  if (mode === "none" || node.type === "cte") return "";
+  if (mode === "schema") return nodeSchemaKey(node);
+  if (mode === "layer") return getNodeObjectClass(node);
+  // mode === "folder"
+  const cleanedFolder = node.folder.replace(/^\/+|\/+$/g, "");
+  if (cleanedFolder) return cleanedFolder;
+  if (node.type === "dbt_source") {
+    return String(node.metadata?.source_name ?? node.schema ?? "") || "sources";
+  }
+  return nodeSchemaKey(node) || (node.type === "dbt_seed" ? "seeds" : "ungrouped");
+}
+
+export function getAdaptiveGraphDefaults(graph: DataFlowGraph): {
+  showCtes: boolean;
+  groupBy: GroupByMode;
+  collapsedGroups: Set<string>;
+} {
+  if (graph.nodes.length <= 60) {
+    return {
+      showCtes: true,
+      groupBy: "none",
+      collapsedGroups: new Set(),
+    };
+  }
+
+  const folders = new Set<string>();
+  const layers = new Set<string>();
+  const schemas = new Set<string>();
+  for (const n of graph.nodes) {
+    if (n.type === "cte") continue;
+    const f = n.folder.replace(/^\/+|\/+$/g, "");
+    if (f) folders.add(f);
+    layers.add(getNodeObjectClass(n));
+    const s = nodeSchemaKey(n);
+    if (s) schemas.add(s);
+  }
+
+  let groupBy: GroupByMode;
+  if (folders.size >= 3) groupBy = "folder";
+  else if (graph.dialect === "dbt" && layers.size >= 3) groupBy = "layer";
+  else if (schemas.size >= 2) groupBy = "schema";
+  else groupBy = "layer";
+
+  const collapsedGroups = new Set<string>();
+  for (const n of graph.nodes) {
+    const key = nodeClusterKey(n, groupBy);
+    if (key) collapsedGroups.add(key);
+  }
+
+  return {
+    showCtes: false,
+    groupBy,
+    collapsedGroups,
+  };
 }
 
 export function buildAdjacency(
@@ -457,12 +780,17 @@ export function filterAndFocusGraph(
   graph: DataFlowGraph,
   filters: FilterState,
   focusIds: string[],
-  depth: number | null,
+  depth: number | null | FocusDepth,
+  extraVisibleIds?: Set<string>,
 ): { nodes: GraphNode[]; edges: GraphEdge[] } {
   const allowed = new Set<string>();
+  const classFilter = filters.classes ?? [];
+  const matFilter = filters.materializations ?? [];
   for (const n of graph.nodes) {
     if (!filters.showCtes && n.type === "cte") continue;
     if (filters.types.length > 0 && !filters.types.includes(n.type)) continue;
+    if (classFilter.length > 0 && !classFilter.includes(getNodeObjectClass(n))) continue;
+    if (matFilter.length > 0 && !matFilter.includes(getNodeMaterialization(n))) continue;
     if (filters.database) {
       const db = nodeSchemaKey(n) || n.database || n.schema;
       if (db !== filters.database) continue;
@@ -475,13 +803,22 @@ export function filterAndFocusGraph(
   let edges = graph.edges.filter((e) => allowed.has(e.source) && allowed.has(e.target));
 
   if (focusIds.length > 0) {
+    const upDepth =
+      typeof depth === "object" && depth !== null ? depth.upDepth : depth;
+    const downDepth =
+      typeof depth === "object" && depth !== null ? depth.downDepth : depth;
     const { down, up } = buildAdjacency(nodes, edges);
     const keep = new Set<string>();
     for (const fid of focusIds) {
       if (!allowed.has(fid)) continue;
       keep.add(fid);
-      for (const a of bfsLineage(up, fid, depth)) keep.add(a);
-      for (const d of bfsLineage(down, fid, depth)) keep.add(d);
+      for (const a of bfsLineage(up, fid, upDepth)) keep.add(a);
+      for (const d of bfsLineage(down, fid, downDepth)) keep.add(d);
+    }
+    if (extraVisibleIds) {
+      for (const eid of extraVisibleIds) {
+        if (allowed.has(eid)) keep.add(eid);
+      }
     }
     nodes = nodes.filter((n) => keep.has(n.id));
     edges = edges.filter((e) => keep.has(e.source) && keep.has(e.target));
@@ -500,6 +837,46 @@ export function filterAndFocusGraph(
   }
 
   return { nodes, edges };
+}
+
+export function computeHiddenNeighborCounts(
+  graph: DataFlowGraph,
+  visibleNodeIds: Set<string>,
+  allowedIds?: Set<string>,
+): Map<string, { up: number; down: number }> {
+  const counts = new Map<string, { up: number; down: number }>();
+  const upSet = new Map<string, Set<string>>();
+  const downSet = new Map<string, Set<string>>();
+
+  for (const e of graph.edges) {
+    if (e.source === e.target) continue;
+    if (allowedIds && (!allowedIds.has(e.source) || !allowedIds.has(e.target))) continue;
+    if (visibleNodeIds.has(e.target) && !visibleNodeIds.has(e.source)) {
+      let s = upSet.get(e.target);
+      if (!s) {
+        s = new Set();
+        upSet.set(e.target, s);
+      }
+      s.add(e.source);
+    }
+    if (visibleNodeIds.has(e.source) && !visibleNodeIds.has(e.target)) {
+      let s = downSet.get(e.source);
+      if (!s) {
+        s = new Set();
+        downSet.set(e.source, s);
+      }
+      s.add(e.target);
+    }
+  }
+
+  for (const id of visibleNodeIds) {
+    const up = upSet.get(id)?.size ?? 0;
+    const down = downSet.get(id)?.size ?? 0;
+    if (up > 0 || down > 0) {
+      counts.set(id, { up, down });
+    }
+  }
+  return counts;
 }
 
 export function computeDropScript(
@@ -577,10 +954,19 @@ export function computeDropScript(
     const node = nodeMap.get(id);
     if (!node) continue;
     let kw = "TABLE";
-    if (node.type === "datasource") kw = "DATASOURCE";
+    if (node.type === "dbt_model") {
+      const mat = String(node.metadata?.materialized ?? "")
+        .trim()
+        .toLowerCase();
+      if (mat === "ephemeral") continue;
+      if (mat === "table" || mat === "incremental") kw = "TABLE";
+      else if (mat === "materialized_view" && dialect !== "snowflake") kw = "MATERIALIZED VIEW";
+      else if (mat === "dynamic_table") kw = "DYNAMIC TABLE";
+      else kw = "VIEW";
+    } else if (node.type === "datasource") kw = "DATASOURCE";
     else if (node.type === "wrapper") kw = "WRAPPER";
     else if (node.type === "materialized_view" && dialect !== "snowflake") kw = "MATERIALIZED VIEW";
-    else if (node.type === "view" || node.type === "dbt_model" || node.type === "base_view") kw = "VIEW";
+    else if (node.type === "view" || node.type === "base_view") kw = "VIEW";
     lines.push(`DROP ${kw} IF EXISTS ${node.full_name}${suffix};`);
   }
 

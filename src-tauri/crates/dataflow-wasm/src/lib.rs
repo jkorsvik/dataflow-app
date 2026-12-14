@@ -224,7 +224,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&resp).unwrap();
         assert_eq!(parsed["ok"], true);
         let samples = parsed["data"].as_array().unwrap();
-        assert_eq!(samples.len(), 3);
+        assert_eq!(samples.len(), 6);
 
         let content = samples[0]["content"].as_str().unwrap();
         let req = serde_json::json!({

@@ -6,8 +6,14 @@ import { searchNodes } from "../fuzzy";
 import {
   applyEditsToGraph,
   computeDropScript,
+  computeHiddenNeighborCounts,
+  filterAndFocusGraph,
+  getAdaptiveGraphDefaults,
   getAncestors,
   getDescendants,
+  getNodeDisplayMeta,
+  getNodeMaterialization,
+  getNodeObjectClass,
   pathsBetween,
   renderMermaid,
   traceColumnLineage,
@@ -260,3 +266,257 @@ describe("Compound Sugiyama layout, SVG export, and SQL tokenizer", () => {
     expect(html).not.toContain("__TITLE__");
   });
 });
+
+describe("enterprise scale clustering, dbt object classification, and dual-depth focus", () => {
+  function makeDbtScaleGraph(nodeCount = 155): DataFlowGraph {
+    const layers = ["source", "staging", "raw_vault", "business_vault", "mart"];
+    const prefixes = ["raw_", "stg_", "rv_", "bv_", "mart_"];
+    const mats = ["", "view", "table", "incremental", "materialized_view"];
+    const nodes = Array.from({ length: nodeCount }, (_, i) => {
+      const layerIdx = Math.min(layers.length - 1, Math.floor((i * layers.length) / nodeCount));
+      const domainIdx = i % 5;
+      const layer = layers[layerIdx];
+      const prefix = prefixes[layerIdx];
+      const name = `${prefix}dom${domainIdx}_${i}`;
+      return {
+        id: layerIdx === 0 ? `source.bank.core.${name}` : `model.bank.${name}`,
+        label: name,
+        full_name: `${layer}.${name}`,
+        type: (layerIdx === 0 ? "dbt_source" : "dbt_model") as DataFlowGraph["nodes"][number]["type"],
+        database: "dwh",
+        schema: layer,
+        folder: `${layer}/domain_${domainIdx}`,
+        definition: "SELECT 1",
+        description: "",
+        tags: [],
+        columns: [{ name: "id", data_type: "STRING", is_pk: true, is_fk: false, description: "" }],
+        metadata: mats[layerIdx] ? { materialized: mats[layerIdx], layer } : { layer },
+      };
+    });
+
+    const edges: DataFlowGraph["edges"] = [];
+    const perLayer = Math.floor(nodeCount / layers.length);
+    for (let i = perLayer; i < nodeCount; i++) {
+      const upIdx = Math.max(0, i - perLayer);
+      edges.push({
+        source: nodes[upIdx].id,
+        target: nodes[i].id,
+        kind: upIdx < perLayer ? "dbt_source" : "dbt_ref",
+      });
+      if (i % 7 === 0 && i >= perLayer * 2) {
+        edges.push({
+          source: nodes[i - perLayer * 2].id,
+          target: nodes[i].id,
+          kind: "dbt_ref",
+        });
+      }
+    }
+
+    return {
+      version: "2.1",
+      source: "scale_test",
+      dialect: "dbt",
+      nodes,
+      edges,
+      warnings: [],
+      stats: {
+        node_count: nodes.length,
+        edge_count: edges.length,
+        databases: {},
+        types: {},
+        roots: [],
+        leaves: [],
+        orphans: [],
+        cycles: [],
+      },
+    };
+  }
+
+  it("classifies Data Vault, Staging, Ephemeral, and Dimensional dbt models consistently", () => {
+    const make = (label: string, mat = "", schema = "") => ({
+      id: `model.bank.${label}`,
+      label,
+      full_name: schema ? `${schema}.${label}` : label,
+      type: "dbt_model" as const,
+      database: "",
+      schema,
+      folder: "",
+      definition: null,
+      description: "",
+      tags: [],
+      columns: [],
+      metadata: mat ? { materialized: mat } : {},
+    });
+
+    const rv = make("rv_likviditet_seg_aggr", "TABLE", "vault");
+    expect(getNodeObjectClass(rv)).toBe("raw_vault");
+    expect(getNodeMaterialization(rv)).toBe("table");
+    expect(getNodeDisplayMeta(rv).classMeta.short).toBe("RV");
+
+    expect(getNodeObjectClass(make("stg_accounts", "view"))).toBe("staging");
+    expect(getNodeObjectClass(make("bv_liquidity", "incremental"))).toBe("business_vault");
+    expect(getNodeObjectClass(make("helper_node", "ephemeral"))).toBe("intermediate");
+    expect(getNodeObjectClass(make("dim_account", "table"))).toBe("dimension");
+    expect(getNodeObjectClass(make("fct_tx", "incremental"))).toBe("fact");
+    expect(getNodeObjectClass(make("mart_liquidity", "materialized_view"))).toBe("mart");
+
+    const smallDefaults = getAdaptiveGraphDefaults(SAMPLE_GRAPH);
+    expect(smallDefaults.showCtes).toBe(true);
+    expect(smallDefaults.groupBy).toBe("none");
+    expect(smallDefaults.collapsedGroups.size).toBe(0);
+
+    const scaleGraph = makeDbtScaleGraph(155);
+    const largeDefaults = getAdaptiveGraphDefaults(scaleGraph);
+    expect(largeDefaults.showCtes).toBe(false);
+    expect(largeDefaults.groupBy).toBe("folder");
+    expect(largeDefaults.collapsedGroups.size).toBeGreaterThanOrEqual(5);
+  });
+
+  it("lays out 155 nodes cleanly with macro cluster pipes, waypoints, spatial index, and bounded height", () => {
+    const scaleGraph = makeDbtScaleGraph(155);
+
+    const clustered = computeLayout(scaleGraph.nodes, scaleGraph.edges, {
+      direction: "LR",
+      groupBySchema: false,
+      groupBy: "layer",
+      collapsedSchemas: new Set(["source", "staging", "raw_vault", "business_vault", "mart"]),
+      expandedNodes: new Set(),
+    });
+    expect(clustered.nodes.length).toBeLessThanOrEqual(10);
+    expect(clustered.nodes.every((n) => n.isCluster)).toBe(true);
+    expect(clustered.edges.some((e) => (e.weight ?? 1) > 1)).toBe(true);
+
+    const flat = computeLayout(scaleGraph.nodes, scaleGraph.edges, {
+      direction: "LR",
+      groupBySchema: false,
+      groupBy: "none",
+      collapsedSchemas: new Set(),
+      expandedNodes: new Set(),
+    });
+    expect(flat.nodes).toHaveLength(155);
+    expect(flat.spatialIndex.size).toBeGreaterThan(0);
+    expect(flat.edges.some((e) => (e.waypoints?.length ?? 0) > 0)).toBe(true);
+    expect(flat.height).toBeLessThan(6000);
+
+    // Verify no pair of nodes overlaps
+    for (let i = 0; i < flat.nodes.length; i++) {
+      const a = flat.nodes[i];
+      for (let j = i + 1; j < flat.nodes.length; j++) {
+        const b = flat.nodes[j];
+        const overlap =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        expect(overlap).toBe(false);
+      }
+    }
+
+    const expandedLayered = computeLayout(scaleGraph.nodes, scaleGraph.edges, {
+      direction: "LR",
+      groupBySchema: false,
+      groupBy: "layer",
+      collapsedSchemas: new Set(),
+      expandedNodes: new Set(),
+    });
+    expect(expandedLayered.nodes).toHaveLength(155);
+    expect(expandedLayered.groups.length).toBeGreaterThanOrEqual(4);
+    expect(expandedLayered.groups.every((g) => !g.collapsed)).toBe(true);
+    expect(expandedLayered.height).toBeLessThan(2600);
+
+    for (let i = 0; i < expandedLayered.groups.length; i++) {
+      const a = expandedLayered.groups[i];
+      for (let j = i + 1; j < expandedLayered.groups.length; j++) {
+        const b = expandedLayered.groups[j];
+        const overlap =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        expect(overlap).toBe(false);
+      }
+    }
+
+    for (let i = 0; i < expandedLayered.nodes.length; i++) {
+      const a = expandedLayered.nodes[i];
+      for (let j = i + 1; j < expandedLayered.nodes.length; j++) {
+        const b = expandedLayered.nodes[j];
+        const overlap =
+          a.x < b.x + b.width &&
+          a.x + a.width > b.x &&
+          a.y < b.y + b.height &&
+          a.y + a.height > b.y;
+        expect(overlap).toBe(false);
+      }
+    }
+  });
+
+  it("supports dual up/down focus depths, hidden frontier counts, and dbt materialization DROP scripts", () => {
+    const chainGraph: DataFlowGraph = {
+      ...SAMPLE_GRAPH,
+      nodes: [
+        { ...SAMPLE_GRAPH.nodes[0], id: "a", label: "a", full_name: "raw.a", type: "dbt_source" },
+        { ...SAMPLE_GRAPH.nodes[0], id: "b", label: "stg_b", full_name: "stg.stg_b", type: "dbt_model", metadata: { materialized: "view" } },
+        { ...SAMPLE_GRAPH.nodes[0], id: "c", label: "int_c", full_name: "int.int_c", type: "dbt_model", metadata: { materialized: "ephemeral" } },
+        { ...SAMPLE_GRAPH.nodes[0], id: "d", label: "mart_d", full_name: "mart.mart_d", type: "dbt_model", metadata: { materialized: "materialized_view" } },
+      ],
+      edges: [
+        { source: "a", target: "b", kind: "dbt_source" },
+        { source: "b", target: "c", kind: "dbt_ref" },
+        { source: "c", target: "d", kind: "dbt_ref" },
+      ],
+    };
+
+    const focused = filterAndFocusGraph(
+      chainGraph,
+      {
+        showCtes: true,
+        hideOrphans: false,
+        highlightCycles: false,
+        types: [],
+        database: "",
+        folder: "",
+        mainDb: "",
+        layout: "LR",
+        groupBySchema: false,
+        showColumnEdges: false,
+        zenMode: false,
+      },
+      ["c"],
+      { upDepth: 1, downDepth: 1 },
+    );
+    expect(focused.nodes.map((n) => n.id)).toEqual(["b", "c", "d"]);
+    const hidden = computeHiddenNeighborCounts(
+      chainGraph,
+      new Set(focused.nodes.map((n) => n.id)),
+    );
+    expect(hidden.get("b")).toEqual({ up: 1, down: 0 });
+
+    const withFrontier = filterAndFocusGraph(
+      chainGraph,
+      {
+        showCtes: true,
+        hideOrphans: false,
+        highlightCycles: false,
+        types: [],
+        database: "",
+        folder: "",
+        mainDb: "",
+        layout: "LR",
+        groupBySchema: false,
+        showColumnEdges: false,
+        zenMode: false,
+      },
+      ["c"],
+      { upDepth: 1, downDepth: 1 },
+      new Set(["a"]),
+    );
+    expect(withFrontier.nodes.map((n) => n.id)).toEqual(["a", "b", "c", "d"]);
+
+    const dropSql = computeDropScript(chainGraph, ["b"], { dialect: "postgres" });
+    expect(dropSql).toContain("DROP MATERIALIZED VIEW IF EXISTS mart.mart_d;");
+    expect(dropSql).toContain("DROP VIEW IF EXISTS stg.stg_b;");
+    expect(dropSql).not.toContain("int.int_c");
+  });
+});
+
