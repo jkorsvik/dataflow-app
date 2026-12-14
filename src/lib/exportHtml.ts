@@ -1,4 +1,3 @@
-import viewerHtmlTemplate from "../../src-tauri/templates/viewer.html?raw";
 import type { DataFlowGraph } from "../types/graph";
 
 function htmlEscape(input: string): string {
@@ -13,10 +12,11 @@ function safeJsonForScript(payload: string): string {
   return payload.replace(/</g, "\\u003c");
 }
 
-export function renderStandaloneHtml(
+export async function renderStandaloneHtml(
   graph: DataFlowGraph,
   options: { title?: string; theme?: "auto" | "light" | "dark"; focus?: string[] } = {},
-): string {
+): Promise<string> {
+  const { default: viewerHtmlTemplate } = await import("../../src-tauri/templates/viewer.html?raw");
   const resolvedTitle =
     options.title?.trim() ||
     graph.source.split(/[/\\]/).filter(Boolean).pop() ||

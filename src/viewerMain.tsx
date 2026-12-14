@@ -372,6 +372,9 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
             setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
           }
           onToggleAutoExpandColumns={() => setAutoExpandColumns((v) => !v)}
+          onLayoutSnapshot={(layout, state) => {
+            latestLayoutRef.current = { layout, state };
+          }}
           onExportSvg={(layout, state) => {
             latestLayoutRef.current = { layout, state };
             downloadFile("lineage.svg", exportLayoutToSvg(layout, state, isDark), "image/svg+xml");

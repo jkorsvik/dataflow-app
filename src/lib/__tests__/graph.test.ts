@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { computeLayout } from "../../canvas/layout";
 import { exportLayoutToSvg } from "../../canvas/svgExport";
+import { renderStandaloneHtml } from "../exportHtml";
 import { searchNodes } from "../fuzzy";
 import {
   applyEditsToGraph,
@@ -245,5 +246,17 @@ describe("Compound Sugiyama layout, SVG export, and SQL tokenizer", () => {
 
     const mmd = renderMermaid(SAMPLE_GRAPH, "LR");
     expect(mmd).toContain("flowchart LR");
+  });
+
+  it("lazy-loads the standalone viewer template and embeds graph payload", async () => {
+    const html = await renderStandaloneHtml(SAMPLE_GRAPH, {
+      title: "Lazy Export Check",
+      theme: "dark",
+    });
+    expect(html).toContain("<title>Lazy Export Check</title>");
+    expect(html).toContain("raw.orders");
+    expect(html).toContain("mart.dm_exec@kpis");
+    expect(html).not.toContain("__DATAFLOW_PAYLOAD__");
+    expect(html).not.toContain("__TITLE__");
   });
 });
