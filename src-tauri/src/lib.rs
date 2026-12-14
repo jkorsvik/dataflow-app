@@ -248,6 +248,26 @@ CREATE VIEW daily_tx AS SELECT id, SUM(amount) AS total FROM raw_tx GROUP BY id;
         assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtMetric));
         assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtExposure));
 
+        fn layer_of(nd: &dataflow_core::models::Node) -> &str {
+            nd.metadata.get("layer").and_then(|v| v.as_str()).unwrap_or("")
+        }
+        for nd in &g.nodes {
+            match nd.node_type {
+                NodeType::DbtSource => assert_eq!(layer_of(nd), "source"),
+                NodeType::DbtSeed => assert_eq!(layer_of(nd), "seed"),
+                NodeType::DbtSemanticModel => assert_eq!(layer_of(nd), "semantic"),
+                NodeType::DbtMetric => assert_eq!(layer_of(nd), "metric"),
+                NodeType::DbtExposure => assert_eq!(layer_of(nd), "exposure"),
+                _ => {}
+            }
+        }
+        let fct = g
+            .nodes
+            .iter()
+            .find(|n| n.id == "model.shop.fct_customer_ltv")
+            .unwrap();
+        assert_eq!(layer_of(fct), "fact");
+
         let trace = compute_column_trace(&g, "model.shop.fct_customer_ltv", "ltv");
         assert!(trace
             .nodes
@@ -272,6 +292,119 @@ GROUP BY id
         assert!(g.nodes.iter().any(|n| n.id == "source.dbt.raw.orders"));
         assert!(g.nodes.iter().any(|n| n.id == "model.dbt.dim_customers"));
         assert!(g.nodes.iter().any(|n| n.node_type == NodeType::Cte));
+        let main = g
+            .nodes
+            .iter()
+            .find(|n| n.node_type == NodeType::DbtModel && n.label == "marts")
+            .unwrap();
+        assert_eq!(
+            main.metadata.get("materialized").and_then(|v| v.as_str()),
+            Some("table")
+        );
+        assert_eq!(
+            main.metadata.get("layer").and_then(|v| v.as_str()),
+            Some("mart")
+        );
+    }
+
+    #[test]
+    fn classifies_dbt_vault_layers_and_materialized_drop_scripts() {
+        use dataflow_core::parsers::dbt::classify_dbt_layer;
+
+        assert_eq!(
+            classify_dbt_layer(NodeType::DbtModel, "stg_accounts", "", "", &[], ""),
+            "staging"
+        );
+        assert_eq!(
+            classify_dbt_layer(
+                NodeType::DbtModel,
+                "rv_likviditet_seg_aggr",
+                "models/vault",
+                "",
+                &[],
+                "table"
+            ),
+            "raw_vault"
+        );
+        assert_eq!(
+            classify_dbt_layer(NodeType::DbtModel, "bv_customer_risk", "", "", &[], "incremental"),
+            "business_vault"
+        );
+        assert_eq!(
+            classify_dbt_layer(NodeType::DbtModel, "custom_helper", "", "", &[], "ephemeral"),
+            "intermediate"
+        );
+        assert_eq!(
+            classify_dbt_layer(NodeType::DbtModel, "dim_account", "", "", &[], "table"),
+            "dimension"
+        );
+        assert_eq!(
+            classify_dbt_layer(NodeType::DbtModel, "fct_balances", "", "", &[], "incremental"),
+            "fact"
+        );
+        assert_eq!(
+            classify_dbt_layer(NodeType::DbtModel, "mart_liquidity", "", "", &[], "view"),
+            "mart"
+        );
+
+        let manifest = r#"{
+            "metadata": { "adapter_type": "postgres", "project_name": "bank" },
+            "sources": {},
+            "nodes": {
+                "model.bank.rv_likviditet_seg_aggr": {
+                    "resource_type": "model",
+                    "name": "rv_likviditet_seg_aggr",
+                    "schema": "vault",
+                    "config": { "materialized": "TABLE" },
+                    "depends_on": { "nodes": [] }
+                },
+                "model.bank.int_positions": {
+                    "resource_type": "model",
+                    "name": "int_positions",
+                    "schema": "prep",
+                    "config": { "materialized": "ephemeral" },
+                    "depends_on": { "nodes": ["model.bank.rv_likviditet_seg_aggr"] }
+                },
+                "model.bank.mart_liquidity": {
+                    "resource_type": "model",
+                    "name": "mart_liquidity",
+                    "schema": "mart",
+                    "config": { "materialized": "materialized_view" },
+                    "depends_on": { "nodes": ["model.bank.int_positions"] }
+                },
+                "model.bank.v_summary": {
+                    "resource_type": "model",
+                    "name": "v_summary",
+                    "schema": "reporting",
+                    "config": { "materialized": "view" },
+                    "depends_on": { "nodes": ["model.bank.mart_liquidity"] }
+                }
+            },
+            "semantic_models": {},
+            "metrics": {},
+            "exposures": {}
+        }"#;
+        let g = parse_content(manifest, Dialect::Dbt, "manifest.json").unwrap();
+        let rv = g
+            .nodes
+            .iter()
+            .find(|n| n.id == "model.bank.rv_likviditet_seg_aggr")
+            .unwrap();
+        assert_eq!(
+            rv.metadata.get("materialized").and_then(|v| v.as_str()),
+            Some("table")
+        );
+        assert_eq!(
+            rv.metadata.get("layer").and_then(|v| v.as_str()),
+            Some("raw_vault")
+        );
+
+        let targets = vec!["model.bank.rv_likviditet_seg_aggr".to_string()];
+        let drop_sql = dataflow_core::graph::generate_drop_script(&g, &targets, false, true, None);
+        assert!(drop_sql.contains("DROP TABLE IF EXISTS vault.rv_likviditet_seg_aggr;"));
+        assert!(drop_sql.contains("DROP MATERIALIZED VIEW IF EXISTS mart.mart_liquidity;"));
+        assert!(drop_sql.contains("DROP VIEW IF EXISTS reporting.v_summary;"));
+        assert!(!drop_sql.contains("int_positions"));
     }
 
     #[test]
@@ -287,5 +420,100 @@ GROUP BY id
 
         let mermaid = render_mermaid(&g, "LR");
         assert!(mermaid.starts_with("flowchart LR"));
+    }
+
+    #[test]
+    fn parses_dbt_nordic_bank_scale_and_new_samples() {
+        let samples = get_samples();
+        assert_eq!(samples.len(), 6);
+
+        let bank = samples
+            .iter()
+            .find(|s| s.id == "dbt_nordic_bank_scale")
+            .unwrap();
+        let bg = parse_content(&bank.content, Dialect::Dbt, "manifest.json").unwrap();
+        assert!(
+            bg.nodes.len() >= 150,
+            "expected >=150 nodes, got {}",
+            bg.nodes.len()
+        );
+        assert!(
+            bg.edges.len() >= 200,
+            "expected >=200 edges, got {}",
+            bg.edges.len()
+        );
+
+        let layers: std::collections::HashSet<&str> = bg
+            .nodes
+            .iter()
+            .filter_map(|n| n.metadata.get("layer").and_then(|v| v.as_str()))
+            .collect();
+        for expected in [
+            "source",
+            "seed",
+            "snapshot",
+            "staging",
+            "raw_vault",
+            "business_vault",
+            "intermediate",
+            "dimension",
+            "fact",
+            "mart",
+            "semantic",
+            "metric",
+            "exposure",
+        ] {
+            assert!(layers.contains(expected), "missing dbt layer: {expected}");
+        }
+
+        let rv = bg
+            .nodes
+            .iter()
+            .find(|n| n.id == "model.nordic_bank.rv_likviditet_seg_aggr")
+            .unwrap();
+        assert_eq!(
+            rv.metadata.get("layer").and_then(|v| v.as_str()),
+            Some("raw_vault")
+        );
+        assert_eq!(
+            rv.metadata.get("materialized").and_then(|v| v.as_str()),
+            Some("table")
+        );
+
+        let trace = compute_column_trace(
+            &bg,
+            "model.nordic_bank.mart_liquidity_executive",
+            "total_balance_nok",
+        );
+        assert!(
+            trace.nodes.iter().any(|[nid, col]| {
+                nid == "model.nordic_bank.rv_likviditet_seg_aggr" && col == "total_balance_nok"
+            }),
+            "expected column trace through rv_likviditet_seg_aggr, got {:?}",
+            trace.nodes
+        );
+        assert!(
+            trace.nodes.iter().any(|[nid, col]| {
+                nid == "source.nordic_bank.core_bank.account_balances" && col == "balance_nok"
+            }),
+            "expected column trace back to source account_balances, got {:?}",
+            trace.nodes
+        );
+
+        let sf = samples
+            .iter()
+            .find(|s| s.id == "snowflake_medallion")
+            .unwrap();
+        let sg = parse_content(&sf.content, Dialect::Snowflake, "snowflake_medallion.sql").unwrap();
+        assert!(sg.nodes.len() >= 18);
+        assert!(sg.edges.iter().any(|e| !e.column_lineage.is_empty()));
+
+        let bq = samples
+            .iter()
+            .find(|s| s.id == "bigquery_clickstream")
+            .unwrap();
+        let bqg = parse_content(&bq.content, Dialect::Bigquery, "bigquery_clickstream.sql").unwrap();
+        assert!(bqg.nodes.len() >= 16);
+        assert!(bqg.edges.iter().any(|e| !e.column_lineage.is_empty()));
     }
 }

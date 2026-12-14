@@ -20,7 +20,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { Dialect } from "../types/graph";
+import type { Dialect, GroupByMode } from "../types/graph";
 
 interface TopBarProps {
   hasGraph: boolean;
@@ -31,6 +31,8 @@ interface TopBarProps {
   onToggleTheme: () => void;
   zenMode: boolean;
   onToggleZenMode: () => void;
+  groupBy?: GroupByMode;
+  onGroupByChange?: (mode: GroupByMode) => void;
   groupBySchema: boolean;
   onToggleGroupBySchema: () => void;
   focusCount: number;
@@ -80,6 +82,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleTheme,
   zenMode,
   onToggleZenMode,
+  groupBy,
+  onGroupByChange,
   groupBySchema,
   onToggleGroupBySchema,
   focusCount,
@@ -220,23 +224,40 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right Tools: Schemas / Zen / Undo / DROP / Export / Theme */}
+      {/* Right Tools: Group / Zen / Undo / DROP / Export / Theme */}
       <div className="flex items-center gap-1.5">
         {hasGraph && (
           <>
-            <button
-              type="button"
-              onClick={onToggleGroupBySchema}
-              title="Toggle schema swimlane containers"
-              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                groupBySchema
-                  ? "border-[var(--df-accent)] bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-                  : "border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Schemas</span>
-            </button>
+            {onGroupByChange ? (
+              <div className="inline-flex items-center h-8 px-2 gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] text-xs text-[var(--df-text)]">
+                <Layers className="w-3.5 h-3.5 text-[var(--df-accent)] shrink-0" />
+                <select
+                  aria-label="Cluster grouping mode"
+                  value={groupBy ?? (groupBySchema ? "schema" : "none")}
+                  onChange={(e) => onGroupByChange(e.target.value as GroupByMode)}
+                  className="bg-transparent text-xs font-medium text-[var(--df-text)] outline-none cursor-pointer"
+                >
+                  <option value="none">Flat</option>
+                  <option value="folder">By Folder</option>
+                  <option value="layer">By Layer</option>
+                  <option value="schema">By Schema</option>
+                </select>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onToggleGroupBySchema}
+                title="Toggle schema swimlane containers"
+                className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                  groupBySchema
+                    ? "border-[var(--df-accent)] bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
+                    : "border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Schemas</span>
+              </button>
+            )}
 
             <button
               type="button"

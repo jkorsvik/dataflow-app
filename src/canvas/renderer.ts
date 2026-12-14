@@ -1,10 +1,21 @@
-import { EDGE_KIND_META, NODE_TYPE_META, TRANSFORM_COLORS } from "../lib/graphUtils";
+import {
+  EDGE_KIND_META,
+  getNodeDisplayMeta,
+  OBJECT_CLASS_META,
+  TRANSFORM_COLORS,
+} from "../lib/graphUtils";
 import type {
   ColumnTraceResult,
   GraphEdge,
   PathsBetweenResult,
 } from "../types/graph";
-import { BASE_CARD_HEIGHT, type LayoutEdge, type LayoutGroup, type LayoutNode, type LayoutResult } from "./layout";
+import {
+  BASE_CARD_HEIGHT,
+  type LayoutEdge,
+  type LayoutGroup,
+  type LayoutNode,
+  type LayoutResult,
+} from "./layout";
 
 export interface Viewport {
   x: number;
@@ -23,11 +34,16 @@ export interface CanvasVisualState {
   showColumnEdges: boolean;
   columnTrace: ColumnTraceResult | null;
   pathTrace: PathsBetweenResult | null;
+  upstreamIds?: Set<string>;
+  downstreamIds?: Set<string>;
+  hiddenNeighbors?: Map<string, { up: number; down: number }>;
 }
 
 export type HitTarget =
   | { kind: "column"; nodeId: string; columnName: string }
   | { kind: "node_expand"; nodeId: string }
+  | { kind: "expand_upstream"; nodeId: string }
+  | { kind: "expand_downstream"; nodeId: string }
   | { kind: "node"; nodeId: string; isGroupNode: boolean; groupName: string }
   | { kind: "group_toggle"; groupName: string }
   | { kind: "edge"; edge: LayoutEdge }
@@ -124,7 +140,7 @@ function truncateText(ctx: CanvasRenderingContext2D, text: string, maxW: number)
   return lo > 0 ? `${text.slice(0, lo)}…` : "…";
 }
 
-function drawArrowhead(
+function traceArrowheadSubpath(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -133,12 +149,59 @@ function drawArrowhead(
   size = 7,
 ): void {
   const angle = Math.atan2(y - cpy, x - cpx);
-  ctx.beginPath();
   ctx.moveTo(x, y);
   ctx.lineTo(x - size * Math.cos(angle - Math.PI / 6), y - size * Math.sin(angle - Math.PI / 6));
   ctx.lineTo(x - size * Math.cos(angle + Math.PI / 6), y - size * Math.sin(angle + Math.PI / 6));
   ctx.closePath();
+}
+
+function drawArrowhead(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  cpx: number,
+  cpy: number,
+  size = 7,
+): void {
+  ctx.beginPath();
+  traceArrowheadSubpath(ctx, x, y, cpx, cpy, size);
   ctx.fill();
+}
+
+function traceEdgeSubpath(ctx: CanvasRenderingContext2D, le: LayoutEdge): void {
+  ctx.moveTo(le.sx, le.sy);
+  if (le.waypoints && le.waypoints.length > 0 && !le.reversed) {
+    const pts = le.waypoints;
+    const m0x = (le.sx + pts[0].x) / 2;
+    const m0y = (le.sy + pts[0].y) / 2;
+    ctx.quadraticCurveTo((le.sx + m0x) / 2, le.sy, m0x, m0y);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) / 2;
+      const my = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.quadraticCurveTo(last.x, last.y, le.tx, le.ty);
+  } else {
+    ctx.bezierCurveTo(le.cp1x, le.cp1y, le.cp2x, le.cp2y, le.tx, le.ty);
+  }
+}
+
+export function getEdgeMidpoint(le: LayoutEdge): { x: number; y: number } {
+  if (le.waypoints && le.waypoints.length > 0 && !le.reversed) {
+    return le.waypoints[le.waypoints.length >> 1];
+  }
+  return {
+    x: (le.sx + 3 * le.cp1x + 3 * le.cp2x + le.tx) / 8,
+    y: (le.sy + 3 * le.cp1y + 3 * le.cp2y + le.ty) / 8,
+  };
+}
+
+function getEdgeArrowOrigin(le: LayoutEdge): { x: number; y: number } {
+  if (le.waypoints && le.waypoints.length > 0 && !le.reversed) {
+    return le.waypoints[le.waypoints.length - 1];
+  }
+  return { x: le.cp2x, y: le.cp2y };
 }
 
 export function getEdgeEndpoint(
@@ -157,12 +220,30 @@ export function getEdgeEndpoint(
   if (direction === "LR") {
     return {
       x: side === "source" ? ln.x + ln.width : ln.x,
-      y: ln.y + BASE_CARD_HEIGHT / 2,
+      y: ln.y + (ln.isCluster ? ln.height / 2 : BASE_CARD_HEIGHT / 2),
     };
   }
   return {
     x: ln.x + ln.width / 2,
     y: side === "source" ? ln.y + ln.height : ln.y,
+  };
+}
+
+function frontierUpRect(ln: LayoutNode): { x: number; y: number; w: number; h: number } {
+  return {
+    x: ln.x - 36,
+    y: ln.y + BASE_CARD_HEIGHT / 2 - 9,
+    w: 32,
+    h: 18,
+  };
+}
+
+function frontierDownRect(ln: LayoutNode): { x: number; y: number; w: number; h: number } {
+  return {
+    x: ln.x + ln.width + 4,
+    y: ln.y + BASE_CARD_HEIGHT / 2 - 9,
+    w: 32,
+    h: 18,
   };
 }
 
@@ -182,7 +263,6 @@ export function renderCanvasScene(
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, cssWidth, cssHeight);
 
-    // Zoom-adaptive architectural dot grid
     if (viewport.scale >= 0.35) {
       const step = 28 * viewport.scale;
       const offsetX = ((viewport.x % step) + step) % step;
@@ -204,6 +284,13 @@ export function renderCanvasScene(
   ctx.translate(viewport.x, viewport.y);
   ctx.scale(viewport.scale, viewport.scale);
 
+  // Viewport AABB frustum culling (world coordinates + 80px margin)
+  const margin = 80;
+  const vMinX = -viewport.x / viewport.scale - margin;
+  const vMinY = -viewport.y / viewport.scale - margin;
+  const vMaxX = (cssWidth - viewport.x) / viewport.scale + margin;
+  const vMaxY = (cssHeight - viewport.y) / viewport.scale + margin;
+
   const traceNodeSet = new Set<string>();
   const traceColSet = new Set<string>();
   if (state.columnTrace) {
@@ -219,82 +306,226 @@ export function renderCanvasScene(
   const traceEdgeNodePairs = new Set<string>(
     (state.columnTrace?.edges ?? []).map((e) => `${e.source}\0${e.target}`),
   );
-  const anyHighlightActive = traceNodeSet.size > 0 || pathNodeSet.size > 0;
+  const selId = state.selectedId;
+  const upIds = state.upstreamIds;
+  const downIds = state.downstreamIds;
+  const hasSelectionLineage = selId !== null && (upIds !== undefined || downIds !== undefined);
+  const anyTraceOrPath = traceNodeSet.size > 0 || pathNodeSet.size > 0;
+  const anyHighlightActive = anyTraceOrPath || hasSelectionLineage;
 
-  // 1. Schema Swimlane Containers
+  // 1. Schema / Folder / Layer Swimlane Containers (only when uncollapsed groups exist)
   for (const grp of layout.groups) {
+    if (
+      grp.collapsed ||
+      grp.x + grp.width < vMinX ||
+      grp.x > vMaxX ||
+      grp.y + grp.height < vMinY ||
+      grp.y > vMaxY
+    ) {
+      continue;
+    }
     drawGroup(ctx, grp, pal, viewport.scale);
   }
 
-  // 2. Table / Model Structural Edges
+  // 2. Structural Edges — batched non-highlighted curves + individual highlighted/weighted pipes
+  const totalEdges = layout.edges.length;
+  const baseAlpha =
+    totalEdges > 300 ? 0.22 : totalEdges > 120 ? 0.34 : totalEdges > 50 ? 0.48 : 0.68;
+
+  type BatchBucket = { color: string; dash: number[]; edges: LayoutEdge[] };
+  const normalBatches = new Map<string, BatchBucket>();
+  const dimmedEdges: LayoutEdge[] = [];
+  const highlightEdges: {
+    le: LayoutEdge;
+    color: string;
+    dash: number[];
+    width: number;
+    alpha: number;
+    showWeight: boolean;
+  }[] = [];
+
   for (const le of layout.edges) {
+    if (le.maxX < vMinX || le.minX > vMaxX || le.maxY < vMinY || le.minY > vMaxY) {
+      continue;
+    }
     const pairKey = `${le.edge.source}\0${le.edge.target}`;
-    const isHighlighted =
-      (pathEdgeSet.size > 0 && pathEdgeSet.has(pairKey)) ||
-      (traceEdgeNodePairs.size > 0 && traceEdgeNodePairs.has(pairKey)) ||
-      (state.selectedId !== null &&
-        (le.edge.source === state.selectedId || le.edge.target === state.selectedId));
-    const isDimmed =
-      anyHighlightActive &&
-      !(pathEdgeSet.has(pairKey) || traceEdgeNodePairs.has(pairKey));
     const meta = EDGE_KIND_META[le.edge.kind] ?? EDGE_KIND_META.dependency;
+    const weight = le.weight ?? 1;
+    const inPath = pathEdgeSet.has(pairKey);
+    const inTrace = traceEdgeNodePairs.has(pairKey);
+    const isUpEdge =
+      hasSelectionLineage &&
+      (le.edge.target === selId || !!upIds?.has(le.edge.target)) &&
+      !!upIds?.has(le.edge.source);
+    const isDownEdge =
+      hasSelectionLineage &&
+      (le.edge.source === selId || !!downIds?.has(le.edge.source)) &&
+      !!downIds?.has(le.edge.target);
+    const isDirectSelected = selId !== null && (le.edge.source === selId || le.edge.target === selId);
 
-    ctx.save();
-    ctx.globalAlpha = isDimmed ? 0.16 : isHighlighted ? 0.96 : 0.72;
-    ctx.strokeStyle = isHighlighted
-      ? pathEdgeSet.has(pairKey)
+    if (inPath || inTrace || isUpEdge || isDownEdge || (!anyTraceOrPath && isDirectSelected)) {
+      const color = inPath
         ? "#0ea5e9"
-        : isDark
-          ? "#93c5fd"
-          : meta.color
-      : meta.color;
-    ctx.lineWidth = isHighlighted ? 2.1 : 1.35;
-    if (meta.dash.length > 0) ctx.setLineDash(meta.dash);
+        : inTrace
+          ? "#38bdf8"
+          : isUpEdge
+            ? "#06b6d4"
+            : isDownEdge
+              ? "#f59e0b"
+              : isDark
+                ? "#93c5fd"
+                : meta.color;
+      highlightEdges.push({
+        le,
+        color,
+        dash: meta.dash,
+        width: weight > 1 ? Math.min(7, 2.2 + Math.log2(weight) * 1.35) : 2.1,
+        alpha: 0.95,
+        showWeight: weight > 1,
+      });
+    } else if (anyHighlightActive) {
+      dimmedEdges.push(le);
+    } else if (weight > 1) {
+      highlightEdges.push({
+        le,
+        color: meta.color,
+        dash: meta.dash,
+        width: Math.min(7, 1.8 + Math.log2(weight) * 1.4),
+        alpha: 0.78,
+        showWeight: true,
+      });
+    } else {
+      const bKey = `${meta.color}|${meta.dash.join(",")}`;
+      let bucket = normalBatches.get(bKey);
+      if (!bucket) {
+        bucket = { color: meta.color, dash: meta.dash, edges: [] };
+        normalBatches.set(bKey, bucket);
+      }
+      bucket.edges.push(le);
+    }
+  }
 
+  // Draw heavily dimmed background edges in a single stroke pass
+  if (dimmedEdges.length > 0) {
+    ctx.save();
+    ctx.globalAlpha = 0.06;
+    ctx.strokeStyle = pal.textSubtle;
+    ctx.lineWidth = 1.1;
     ctx.beginPath();
-    ctx.moveTo(le.sx, le.sy);
-    ctx.bezierCurveTo(le.cp1x, le.cp1y, le.cp2x, le.cp2y, le.tx, le.ty);
+    for (const le of dimmedEdges) {
+      traceEdgeSubpath(ctx, le);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Draw batched normal edges (one stroke call per color/dash style)
+  for (const bucket of normalBatches.values()) {
+    ctx.save();
+    ctx.globalAlpha = baseAlpha;
+    ctx.strokeStyle = bucket.color;
+    ctx.lineWidth = 1.35;
+    if (bucket.dash.length > 0) ctx.setLineDash(bucket.dash);
+    ctx.beginPath();
+    for (const le of bucket.edges) {
+      traceEdgeSubpath(ctx, le);
+    }
+    ctx.stroke();
+
+    if (viewport.scale >= 0.28) {
+      ctx.setLineDash([]);
+      ctx.fillStyle = bucket.color;
+      ctx.beginPath();
+      for (const le of bucket.edges) {
+        const orig = getEdgeArrowOrigin(le);
+        traceArrowheadSubpath(ctx, le.tx, le.ty, orig.x, orig.y, 6);
+      }
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Draw highlighted & weighted cluster pipes on top
+  for (const item of highlightEdges) {
+    const { le, color, dash, width, alpha, showWeight } = item;
+    const meta = EDGE_KIND_META[le.edge.kind] ?? EDGE_KIND_META.dependency;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    if (dash.length > 0) ctx.setLineDash(dash);
+    ctx.beginPath();
+    traceEdgeSubpath(ctx, le);
     ctx.stroke();
 
     ctx.setLineDash([]);
-    ctx.fillStyle = ctx.strokeStyle;
-    drawArrowhead(ctx, le.tx, le.ty, le.cp2x, le.cp2y, isHighlighted ? 7.5 : 6.5);
+    ctx.fillStyle = color;
+    const orig = getEdgeArrowOrigin(le);
+    drawArrowhead(ctx, le.tx, le.ty, orig.x, orig.y, showWeight ? 8 : 7.5);
 
-    // Optional column mapping count badge on hovered/selected edge when no active column trace
-    const mapCount = le.edge.column_lineage?.length ?? 0;
-    if (
-      mapCount > 0 &&
-      viewport.scale >= 0.7 &&
-      !state.columnTrace &&
-      state.selectedId &&
-      (le.edge.source === state.selectedId || le.edge.target === state.selectedId)
-    ) {
-      const mx = (le.sx + 3 * le.cp1x + 3 * le.cp2x + le.tx) / 8;
-      const my = (le.sy + 3 * le.cp1y + 3 * le.cp2y + le.ty) / 8;
-      const lbl = `${mapCount} col${mapCount > 1 ? "s" : ""}`;
-      ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const tw = ctx.measureText(lbl).width + 10;
-      roundRectPath(ctx, mx - tw / 2, my - 9, tw, 18, 9);
+    if (showWeight && viewport.scale >= 0.32) {
+      const mid = getEdgeMidpoint(le);
+      const lbl = String(le.weight ?? 1);
+      ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw = Math.max(20, ctx.measureText(lbl).width + 10);
+      roundRectPath(ctx, mid.x - tw / 2, mid.y - 9, tw, 18, 9);
       ctx.fillStyle = pal.cardElevated;
       ctx.fill();
-      ctx.strokeStyle = meta.color;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.2;
       ctx.stroke();
       ctx.fillStyle = pal.text;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(lbl, mx, my + 0.5);
+      ctx.fillText(lbl, mid.x, mid.y + 0.5);
+    } else {
+      const mapCount = le.edge.column_lineage?.length ?? 0;
+      if (
+        mapCount > 0 &&
+        viewport.scale >= 0.7 &&
+        !state.columnTrace &&
+        selId &&
+        (le.edge.source === selId || le.edge.target === selId)
+      ) {
+        const mid = getEdgeMidpoint(le);
+        const lbl = `${mapCount} col${mapCount > 1 ? "s" : ""}`;
+        ctx.font = "600 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const tw = ctx.measureText(lbl).width + 10;
+        roundRectPath(ctx, mid.x - tw / 2, mid.y - 9, tw, 18, 9);
+        ctx.fillStyle = pal.cardElevated;
+        ctx.fill();
+        ctx.strokeStyle = meta.color;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = pal.text;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(lbl, mid.x, mid.y + 0.5);
+      }
     }
-
     ctx.restore();
   }
 
-  // 3. Entity Cards (with 3-tier Semantic Zoom)
+  // 3. Entity & Cluster Cards (Frustum culled + 4-tier LOD)
   for (const ln of layout.nodes) {
+    if (
+      ln.x + ln.width + 44 < vMinX ||
+      ln.x - 44 > vMaxX ||
+      ln.y + ln.height < vMinY ||
+      ln.y > vMaxY
+    ) {
+      continue;
+    }
     const id = ln.node.id;
-    const isDimmed =
-      anyHighlightActive &&
-      !(traceNodeSet.has(id) || pathNodeSet.has(id));
+    const isUp = !!upIds?.has(id);
+    const isDown = !!downIds?.has(id);
+    const isSelected = selId === id;
+    const isTraceOrPath = traceNodeSet.has(id) || pathNodeSet.has(id);
+    const isActive = anyTraceOrPath
+      ? isTraceOrPath
+      : !hasSelectionLineage || isSelected || isUp || isDown;
+    const isDimmed = anyHighlightActive && !isActive;
+
     drawNodeCard(
       ctx,
       ln,
@@ -303,6 +534,8 @@ export function renderCanvasScene(
       viewport.scale,
       state,
       isDimmed,
+      isUp && !isSelected && !anyTraceOrPath,
+      isDown && !isSelected && !anyTraceOrPath,
       traceColSet,
     );
   }
@@ -319,6 +552,7 @@ export function renderCanvasScene(
     }
   } else if (state.showColumnEdges && viewport.scale >= 0.65) {
     for (const le of layout.edges) {
+      if (le.maxX < vMinX || le.minX > vMaxX || le.maxY < vMinY || le.minY > vMaxY) continue;
       if (!le.sourceNode.expanded || !le.targetNode.expanded) continue;
       for (const m of (le.edge.column_lineage ?? []).slice(0, 10)) {
         const sp = getEdgeEndpoint(le.sourceNode, m.source_column, "source", layout.direction);
@@ -347,12 +581,14 @@ function drawGroup(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Schema Swimlane Title Pill
-  const fontSize = scale < 0.32 ? 15 : 11;
-  ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, Inter, sans-serif`;
-  const titleText = truncateText(ctx, `${grp.name} · ${grp.nodeCount}`, grp.width - 54);
+  const gFontSize =
+    scale < 0.45 ? Math.round(Math.min(26, Math.max(11, 5.2 / Math.max(scale, 0.16)))) : 11;
+  ctx.font = `700 ${gFontSize}px -apple-system, BlinkMacSystemFont, Inter, sans-serif`;
+  const displayName = OBJECT_CLASS_META[grp.name]?.label ?? grp.name;
+  const titleText = truncateText(ctx, `${displayName} · ${grp.nodeCount}`, grp.width - 54);
   const labelW = ctx.measureText(titleText).width + 16;
-  roundRectPath(ctx, grp.x + 12, grp.y + 7, labelW, 20, 6);
+  const headerH = Math.min(32, Math.max(20, gFontSize + 7));
+  roundRectPath(ctx, grp.x + 12, grp.y + 4, labelW, headerH, 6);
   ctx.fillStyle = pal.groupHeaderBg;
   ctx.fill();
   ctx.strokeStyle = pal.groupBorder;
@@ -361,9 +597,8 @@ function drawGroup(
   ctx.fillStyle = pal.textMuted;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillText(titleText, grp.x + 20, grp.y + 17.5);
+  ctx.fillText(titleText, grp.x + 20, grp.y + 4 + headerH / 2 + 0.5);
 
-  // Collapse / Expand Toggle Button
   const tr = grp.toggleRect;
   roundRectPath(ctx, tr.x, tr.y, tr.w, tr.h, 6);
   ctx.fillStyle = pal.groupHeaderBg;
@@ -386,10 +621,13 @@ function drawNodeCard(
   scale: number,
   state: CanvasVisualState,
   isDimmed: boolean,
+  isUpstream: boolean,
+  isDownstream: boolean,
   traceColSet: Set<string>,
 ): void {
   const { node } = ln;
-  const meta = NODE_TYPE_META[node.type] ?? NODE_TYPE_META.unknown;
+  const { classMeta, matMeta } = getNodeDisplayMeta(node);
+  const accent = ln.clusterAccent ?? classMeta.accent;
   const isSelected = state.selectedId === node.id;
   const isHovered = state.hoveredId === node.id;
   const isDropped = state.droppedIds.has(node.id);
@@ -398,9 +636,19 @@ function drawNodeCard(
     Boolean(state.mainDb) && (node.database === state.mainDb || node.schema === state.mainDb);
 
   ctx.save();
-  ctx.globalAlpha = isDimmed ? 0.24 : 1;
+  ctx.globalAlpha = isDimmed ? 0.18 : 1;
 
-  // Card Shadow
+  // Stacked backplate effect for collapsed cluster super-nodes
+  if (ln.isCluster && scale >= 0.28) {
+    roundRectPath(ctx, ln.x + 5, ln.y + 5, ln.width, ln.height, 11);
+    ctx.fillStyle = pal.pillBg;
+    ctx.fill();
+    ctx.strokeStyle = pal.cardBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Card Shadow (skipped at macro zoom or dimmed to reduce GPU blur work)
   if (scale >= 0.45 && !isDimmed) {
     ctx.shadowColor = pal.shadow;
     ctx.shadowBlur = isSelected ? 18 : 10;
@@ -413,19 +661,24 @@ function drawNodeCard(
   ctx.shadowColor = "transparent";
   ctx.shadowBlur = 0;
 
-  // Card Border
   if (isDropped) {
     ctx.setLineDash([5, 3]);
     ctx.strokeStyle = "#ef4444";
     ctx.lineWidth = 2;
   } else if (isSelected) {
     ctx.strokeStyle = "#0ea5e9";
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.3;
+  } else if (isUpstream) {
+    ctx.strokeStyle = "#06b6d4";
+    ctx.lineWidth = 1.9;
+  } else if (isDownstream) {
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.9;
   } else if (isCycle) {
     ctx.strokeStyle = "#f59e0b";
     ctx.lineWidth = 2;
   } else if (isHovered) {
-    ctx.strokeStyle = meta.accent;
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 1.6;
   } else {
     ctx.strokeStyle = pal.cardBorder;
@@ -434,48 +687,123 @@ function drawNodeCard(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Left 3.5px jewel accent bar (clipped cleanly inside card)
+  // Left jewel accent bar
   ctx.save();
   roundRectPath(ctx, ln.x, ln.y, ln.width, ln.height, 10);
   ctx.clip();
-  ctx.fillStyle = isDropped ? "#ef4444" : meta.accent;
-  ctx.fillRect(ln.x, ln.y, 4, ln.height);
+  ctx.fillStyle = isDropped ? "#ef4444" : accent;
+  ctx.fillRect(ln.x, ln.y, ln.isCluster ? 5 : 4, ln.height);
   ctx.restore();
 
-  // Tier 1: Macro Architectural Block (< 0.32)
-  if (scale < 0.32) {
-    ctx.fillStyle = meta.accent;
-    ctx.globalAlpha = (isDimmed ? 0.24 : 1) * 0.14;
-    roundRectPath(ctx, ln.x + 4, ln.y, ln.width - 4, ln.height, 8);
+  // LOD Tier 1 (< 0.28): High-contrast macro pill with dynamic zoom-compensated typography
+  if (scale < 0.28) {
+    ctx.fillStyle = accent;
+    ctx.globalAlpha = (isDimmed ? 0.18 : 1) * 0.18;
+    roundRectPath(ctx, ln.x + 5, ln.y, ln.width - 5, ln.height, 10);
     ctx.fill();
-    ctx.globalAlpha = isDimmed ? 0.24 : 1;
 
-    ctx.font = "700 17px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+    if (!isSelected && !isDropped && !isUpstream && !isDownstream && !isCycle) {
+      ctx.globalAlpha = (isDimmed ? 0.18 : 1) * 0.72;
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.8;
+      roundRectPath(ctx, ln.x, ln.y, ln.width, ln.height, 10);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = isDimmed ? 0.18 : 1;
+    const fontPx = Math.round(Math.min(34, Math.max(20, 11 / Math.max(scale, 0.14))));
+    let rightReserve = 0;
+    if (ln.isCluster) {
+      const countText = `${ln.clusterCount ?? ln.memberCount}×`;
+      const countPx = Math.max(16, Math.round(fontPx * 0.74));
+      ctx.font = `700 ${countPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      rightReserve = ctx.measureText(countText).width + 14;
+      ctx.fillStyle = isDark ? accent : "#0f172a";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(countText, ln.x + ln.width - 14, ln.y + ln.height / 2);
+    }
+
+    ctx.font = `700 ${fontPx}px -apple-system, BlinkMacSystemFont, Inter, sans-serif`;
     ctx.fillStyle = pal.text;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(truncateText(ctx, node.label, ln.width - 28), ln.x + 14, ln.y + ln.height / 2);
+    ctx.fillText(
+      truncateText(ctx, node.label, ln.width - 28 - rightReserve),
+      ln.x + 14,
+      ln.y + ln.height / 2,
+    );
     ctx.restore();
     return;
   }
 
-  // Tier 2 & 3 Header
-  // Type badge pill
-  const badgeText = ln.isGroupNode ? "SCHEMA" : meta.short;
+  // LOD Tier 2 (0.28 .. 0.55): Frame + 12px badge + 16px bold title + 11.5px subtitle
+  if (scale < 0.55) {
+    const shortTag = ln.isCluster ? `${ln.clusterCount ?? ln.memberCount}×` : classMeta.short;
+    ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const tw = ctx.measureText(shortTag).width + 12;
+    roundRectPath(ctx, ln.x + 12, ln.y + 8, tw, 19, 5);
+    ctx.fillStyle = isDark ? classMeta.tintDark : classMeta.tintLight;
+    ctx.fill();
+    ctx.fillStyle = isDark ? accent : "#0f172a";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(shortTag, ln.x + 18, ln.y + 18);
+
+    ctx.font = "700 16px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+    ctx.fillStyle = pal.text;
+    ctx.fillText(
+      truncateText(ctx, node.label, ln.width - 24),
+      ln.x + 12,
+      ln.y + (ln.isCluster ? 47 : 43),
+    );
+
+    const sub = ln.isCluster
+      ? ln.clusterSummary || `${ln.clusterCount ?? ln.memberCount} objects`
+      : ln.schemaGroup || node.folder || (node.type === "cte" ? "Inline CTE" : node.full_name);
+    ctx.font = "500 11.5px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
+    ctx.fillStyle = pal.textSubtle;
+    ctx.fillText(
+      truncateText(ctx, sub, ln.width - 24),
+      ln.x + 12,
+      ln.y + (ln.isCluster ? 72 : 63),
+    );
+    ctx.restore();
+    return;
+  }
+
+  // LOD Tier 3 (>= 0.55) & Tier 4 (>= 0.58): Rich metadata card
+  // Class pill
+  const badgeText = ln.isCluster ? `CLUSTER` : classMeta.short;
   ctx.font = "700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
   const badgeW = ctx.measureText(badgeText).width + 12;
   roundRectPath(ctx, ln.x + 12, ln.y + 9, badgeW, 17, 5);
-  ctx.fillStyle = isDark ? meta.tintDark : meta.tintLight;
+  ctx.fillStyle = isDark ? classMeta.tintDark : classMeta.tintLight;
   ctx.fill();
-  ctx.fillStyle = isDark ? meta.accent : "#0f172a";
+  ctx.fillStyle = isDark ? accent : "#0f172a";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(badgeText, ln.x + 18, ln.y + 18);
 
-  // Top-right badge (member count for super-node, or columns count + chevron, or Main/Drop flag)
+  // Materialization badge pill next to class badge when applicable
+  let rightOfBadgesX = ln.x + 12 + badgeW + 5;
+  if (!ln.isCluster && matMeta && matMeta.short !== classMeta.short) {
+    ctx.font = "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const matW = ctx.measureText(matMeta.short).width + 10;
+    if (rightOfBadgesX + matW < ln.x + ln.width - 78) {
+      roundRectPath(ctx, rightOfBadgesX, ln.y + 10, matW, 15, 4);
+      ctx.fillStyle = pal.pillBg;
+      ctx.fill();
+      ctx.fillStyle = matMeta.accent;
+      ctx.fillText(matMeta.short, rightOfBadgesX + 5, ln.y + 18);
+      rightOfBadgesX += matW + 5;
+    }
+  }
+
+  // Top-right pill: Cluster object count OR column count toggle OR DROP/MAIN flag
   const colCount = node.columns?.length ?? 0;
   if (ln.isGroupNode) {
-    const lbl = `${ln.memberCount} objs +`;
+    const lbl = `${ln.clusterCount ?? ln.memberCount} objs +`;
     ctx.font = "600 10px ui-monospace, monospace";
     const w = ctx.measureText(lbl).width + 12;
     roundRectPath(ctx, ln.x + ln.width - w - 10, ln.y + 9, w, 17, 5);
@@ -490,9 +818,9 @@ function drawNodeCard(
     ctx.font = "600 9.5px ui-monospace, monospace";
     const w = ctx.measureText(lbl).width + 12;
     roundRectPath(ctx, ln.x + ln.width - w - 10, ln.y + 9, w, 17, 5);
-    ctx.fillStyle = ln.expanded ? (isDark ? meta.tintDark : meta.tintLight) : pal.pillBg;
+    ctx.fillStyle = ln.expanded ? (isDark ? classMeta.tintDark : classMeta.tintLight) : pal.pillBg;
     ctx.fill();
-    ctx.fillStyle = ln.expanded ? (isDark ? meta.accent : "#0f172a") : pal.textMuted;
+    ctx.fillStyle = ln.expanded ? (isDark ? accent : "#0f172a") : pal.textMuted;
     ctx.textAlign = "right";
     ctx.fillText(lbl, ln.x + ln.width - 16, ln.y + 18);
   } else if (isDropped || isMainDb) {
@@ -507,7 +835,7 @@ function drawNodeCard(
     ctx.fillText(tag, ln.x + ln.width - 15, ln.y + 18);
   }
 
-  // Node Title
+  // Node / Cluster Title
   ctx.font = "600 13px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
   ctx.fillStyle = pal.text;
   ctx.textAlign = "left";
@@ -515,20 +843,52 @@ function drawNodeCard(
   ctx.fillText(truncateText(ctx, node.label, ln.width - 24), ln.x + 12, ln.y + 40);
 
   // Subtitle + Degrees Footer
-  const sub =
-    ln.isGroupNode
-      ? "Click to expand swimlane"
-      : ln.schemaGroup || node.folder || (node.type === "cte" ? "Inline CTE" : node.full_name);
+  const sub = ln.isCluster
+    ? ln.clusterSummary || "Click to expand cluster"
+    : ln.schemaGroup || node.folder || (node.type === "cte" ? "Inline CTE" : node.full_name);
   ctx.font = "500 10.5px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
   ctx.fillStyle = pal.textSubtle;
   const degStr = `${ln.inDegree}→${ln.outDegree}`;
-  ctx.fillText(truncateText(ctx, sub, ln.width - 62), ln.x + 12, ln.y + 59);
+  ctx.fillText(truncateText(ctx, sub, ln.width - 62), ln.x + 12, ln.y + (ln.isCluster ? 63 : 59));
   ctx.textAlign = "right";
   ctx.font = "600 10px ui-monospace, SFMono-Regular, monospace";
-  ctx.fillText(degStr, ln.x + ln.width - 11, ln.y + 59);
+  ctx.fillText(degStr, ln.x + ln.width - 11, ln.y + (ln.isCluster ? 63 : 59));
 
-  // Expanded Columns List
-  if (ln.expanded && ln.visibleColumns.length > 0) {
+  // Frontier +N Neighbor Expansion Badges in Focus Mode
+  const hidden = state.hiddenNeighbors?.get(node.id);
+  if (!ln.isCluster && hidden) {
+    if (hidden.up > 0) {
+      const r = frontierUpRect(ln);
+      roundRectPath(ctx, r.x, r.y, r.w, r.h, 9);
+      ctx.fillStyle = pal.cardElevated;
+      ctx.fill();
+      ctx.strokeStyle = "#06b6d4";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.font = "700 9.5px ui-monospace, monospace";
+      ctx.fillStyle = "#06b6d4";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`+${hidden.up}`, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+    }
+    if (hidden.down > 0) {
+      const r = frontierDownRect(ln);
+      roundRectPath(ctx, r.x, r.y, r.w, r.h, 9);
+      ctx.fillStyle = pal.cardElevated;
+      ctx.fill();
+      ctx.strokeStyle = "#f59e0b";
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.font = "700 9.5px ui-monospace, monospace";
+      ctx.fillStyle = "#f59e0b";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`+${hidden.down}`, r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+    }
+  }
+
+  // LOD Tier 4 (>= 0.65 / expanded): Expanded Columns List
+  if (ln.expanded && ln.visibleColumns.length > 0 && scale >= 0.58) {
     ctx.strokeStyle = pal.divider;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -569,11 +929,10 @@ function drawNodeCard(
         nameStartX += tw + 5;
       }
 
-      // Data type right side
       const dtText = col.data_type ? col.data_type.slice(0, 12) : "";
       let dtWidth = 0;
       if (dtText) {
-        ctx.font = "500 9.5px ui-monospace, SFMono-Regular, monospace";
+        ctx.font = "500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
         dtWidth = ctx.measureText(dtText).width + 8;
         ctx.fillStyle = pal.textSubtle;
         ctx.textAlign = "right";
@@ -679,18 +1038,67 @@ function drawColumnCurve(
   ctx.restore();
 }
 
-export function hitTest(layout: LayoutResult, worldX: number, worldY: number, scale: number): HitTarget {
-  // Check nodes top-most last
-  for (let i = layout.nodes.length - 1; i >= 0; i--) {
-    const ln = layout.nodes[i];
+export function hitTest(
+  layout: LayoutResult,
+  worldX: number,
+  worldY: number,
+  scale: number,
+  hiddenNeighbors?: Map<string, { up: number; down: number }>,
+): HitTarget {
+  const cell = layout.spatialCellSize || 256;
+  const cx = Math.floor(worldX / cell);
+  const cy = Math.floor(worldY / cell);
+
+  // Query [cx - 1 .. cx + 1] horizontally to cover +/- 36px frontier pills O(1)
+  const seen = new Set<string>();
+  const candidates: LayoutNode[] = [];
+  if (layout.spatialIndex && layout.spatialIndex.size > 0) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const bucket = layout.spatialIndex.get(`${cx + dx},${cy}`);
+      if (!bucket) continue;
+      for (const ln of bucket) {
+        if (!seen.has(ln.node.id)) {
+          seen.add(ln.node.id);
+          candidates.push(ln);
+        }
+      }
+    }
+  } else {
+    candidates.push(...layout.nodes);
+  }
+
+  // Check frontier +N badges first when hiddenNeighbors provided
+  if (hiddenNeighbors && hiddenNeighbors.size > 0 && scale >= 0.42) {
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const ln = candidates[i];
+      if (ln.isCluster) continue;
+      const hidden = hiddenNeighbors.get(ln.node.id);
+      if (!hidden) continue;
+      if (hidden.up > 0) {
+        const r = frontierUpRect(ln);
+        if (worldX >= r.x - 2 && worldX <= r.x + r.w + 2 && worldY >= r.y - 2 && worldY <= r.y + r.h + 2) {
+          return { kind: "expand_upstream", nodeId: ln.node.id };
+        }
+      }
+      if (hidden.down > 0) {
+        const r = frontierDownRect(ln);
+        if (worldX >= r.x - 2 && worldX <= r.x + r.w + 2 && worldY >= r.y - 2 && worldY <= r.y + r.h + 2) {
+          return { kind: "expand_downstream", nodeId: ln.node.id };
+        }
+      }
+    }
+  }
+
+  // Check nodes
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const ln = candidates[i];
     if (
       worldX >= ln.x &&
       worldX <= ln.x + ln.width &&
       worldY >= ln.y &&
       worldY <= ln.y + ln.height
     ) {
-      // Check expanded column rows
-      if (ln.expanded && worldY >= ln.y + BASE_CARD_HEIGHT) {
+      if (ln.expanded && scale >= 0.58 && worldY >= ln.y + BASE_CARD_HEIGHT) {
         for (const col of ln.visibleColumns) {
           const port = ln.columnPorts.get(col.name.toLowerCase());
           if (port && worldY >= ln.y + port.topY && worldY <= ln.y + port.topY + port.rowHeight) {
@@ -698,12 +1106,11 @@ export function hitTest(layout: LayoutResult, worldX: number, worldY: number, sc
           }
         }
       }
-      // Check header expand/collapse pill
       const colCount = ln.node.columns?.length ?? 0;
       if (
         !ln.isGroupNode &&
         colCount > 0 &&
-        scale >= 0.32 &&
+        scale >= 0.55 &&
         worldX >= ln.x + ln.width - 78 &&
         worldX <= ln.x + ln.width - 6 &&
         worldY >= ln.y + 6 &&
@@ -720,8 +1127,9 @@ export function hitTest(layout: LayoutResult, worldX: number, worldY: number, sc
     }
   }
 
-  // Check schema swimlane header collapse/expand toggle
+  // Schema / Folder / Layer swimlane collapse toggle
   for (const grp of layout.groups) {
+    if (grp.collapsed) continue;
     const tr = grp.toggleRect;
     if (
       worldX >= tr.x - 4 &&
@@ -733,10 +1141,22 @@ export function hitTest(layout: LayoutResult, worldX: number, worldY: number, sc
     }
   }
 
-  // Edge midpoint proximity check
+  // Edge proximity check with AABB fast reject
   let bestEdge: LayoutEdge | null = null;
   let bestDist = 10;
   for (const le of layout.edges) {
+    if (worldX < le.minX || worldX > le.maxX || worldY < le.minY || worldY > le.maxY) {
+      continue;
+    }
+    if (le.waypoints && le.waypoints.length > 0 && !le.reversed) {
+      for (const pt of le.waypoints) {
+        const d = Math.hypot(worldX - pt.x, worldY - pt.y);
+        if (d < bestDist + 8) {
+          bestDist = Math.min(bestDist, d);
+          bestEdge = le;
+        }
+      }
+    }
     for (const t of [0.25, 0.5, 0.75]) {
       const omt = 1 - t;
       const px =
@@ -786,26 +1206,46 @@ export function renderMinimap(
   ctx.translate(ox, oy);
   ctx.scale(scale, scale);
 
-  for (const grp of layout.groups) {
+  if (layout.groups.length > 0) {
     ctx.strokeStyle = pal.groupBorder;
     ctx.lineWidth = 1 / scale;
-    ctx.strokeRect(grp.x, grp.y, grp.width, grp.height);
-  }
-  for (const le of layout.edges) {
-    ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.3)" : "rgba(100, 116, 139, 0.3)";
-    ctx.lineWidth = 1 / scale;
-    ctx.beginPath();
-    ctx.moveTo(le.sx, le.sy);
-    ctx.lineTo(le.tx, le.ty);
-    ctx.stroke();
-  }
-  for (const ln of layout.nodes) {
-    const meta = NODE_TYPE_META[ln.node.type] ?? NODE_TYPE_META.unknown;
-    ctx.fillStyle = ln.node.id === selectedId ? "#0ea5e9" : meta.accent;
-    ctx.fillRect(ln.x, ln.y, ln.width, ln.height);
+    for (const grp of layout.groups) {
+      if (!grp.collapsed) ctx.strokeRect(grp.x, grp.y, grp.width, grp.height);
+    }
   }
 
-  // Viewport rectangle
+  if (layout.edges.length > 0 && layout.edges.length <= 250) {
+    ctx.strokeStyle = isDark ? "rgba(148, 163, 184, 0.28)" : "rgba(100, 116, 139, 0.28)";
+    ctx.lineWidth = 1 / scale;
+    ctx.beginPath();
+    for (const le of layout.edges) {
+      ctx.moveTo(le.sx, le.sy);
+      ctx.lineTo(le.tx, le.ty);
+    }
+    ctx.stroke();
+  }
+
+  // Batch minimap node fills by accent color
+  const byColor = new Map<string, LayoutNode[]>();
+  for (const ln of layout.nodes) {
+    const color =
+      ln.node.id === selectedId
+        ? "#0ea5e9"
+        : (ln.clusterAccent ?? getNodeDisplayMeta(ln.node).classMeta.accent);
+    let bucket = byColor.get(color);
+    if (!bucket) {
+      bucket = [];
+      byColor.set(color, bucket);
+    }
+    bucket.push(ln);
+  }
+  for (const [color, bucket] of byColor.entries()) {
+    ctx.fillStyle = color;
+    for (const ln of bucket) {
+      ctx.fillRect(ln.x, ln.y, ln.width, ln.height);
+    }
+  }
+
   const vx = -viewport.x / viewport.scale;
   const vy = -viewport.y / viewport.scale;
   const vw = canvasW / viewport.scale;

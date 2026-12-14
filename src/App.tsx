@@ -28,7 +28,10 @@ import {
 import {
   applyEditsToGraph,
   computeDropScript,
+  computeHiddenNeighborCounts,
   filterAndFocusGraph,
+  getAdaptiveGraphDefaults,
+  nodeClusterKey,
   renderMermaid,
 } from "./lib/graphUtils";
 import type {
@@ -37,6 +40,8 @@ import type {
   Dialect,
   EditState,
   FilterState,
+  FocusDepth,
+  GroupByMode,
   PathsBetweenResult,
   SampleDataset,
 } from "./types/graph";
@@ -53,11 +58,14 @@ const DEFAULT_FILTERS: FilterState = {
   hideOrphans: false,
   highlightCycles: false,
   types: [],
+  classes: [],
+  materializations: [],
   database: "",
   folder: "",
   mainDb: "",
   layout: "LR",
-  groupBySchema: true,
+  groupBy: "none",
+  groupBySchema: false,
   showColumnEdges: false,
   zenMode: false,
 };
@@ -73,6 +81,8 @@ export function App() {
   const [selectedDialect, setSelectedDialect] = useState<Dialect>("auto");
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [focusIds, setFocusIds] = useState<string[]>([]);
+  const [focusDepth, setFocusDepth] = useState<FocusDepth>({ upDepth: 2, downDepth: 2 });
+  const [frontierExtraIds, setFrontierExtraIds] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [columnTrace, setColumnTrace] = useState<ColumnTraceResult | null>(null);
   const [pathTrace, setPathTrace] = useState<PathsBetweenResult | null>(null);
@@ -115,17 +125,26 @@ export function App() {
 
   const loadGraph = useCallback(
     (g: DataFlowGraph, input: { kind: "path" | "text"; value: string; label: string }) => {
+      const adaptive = getAdaptiveGraphDefaults(g);
       setRawGraph(g);
       setSourceInput(input);
       setSelectedDialect(g.dialect);
+      setFilters({
+        ...DEFAULT_FILTERS,
+        showCtes: adaptive.showCtes,
+        groupBy: adaptive.groupBy,
+        groupBySchema: adaptive.groupBy === "schema",
+      });
       setEdits(EMPTY_EDITS);
       setUndoStack([]);
       setFocusIds([]);
+      setFocusDepth({ upDepth: 2, downDepth: 2 });
+      setFrontierExtraIds(new Set());
       setSelectedId(null);
       setColumnTrace(null);
       setPathTrace(null);
       setExpandedNodes(new Set());
-      setCollapsedSchemas(new Set());
+      setCollapsedSchemas(adaptive.collapsedGroups);
       setAutoExpandColumns(false);
       setErrorMsg(null);
       setFitSeq((s) => s + 1);
@@ -138,10 +157,52 @@ export function App() {
     return applyEditsToGraph(rawGraph, edits);
   }, [rawGraph, edits]);
 
+  const activeGroupBy: GroupByMode =
+    filters.groupBy ?? (filters.groupBySchema ? "schema" : "none");
+
+  const { nodes: filteredBaseNodes } = useMemo(() => {
+    if (!effectiveGraph) return { nodes: [], edges: [] };
+    return filterAndFocusGraph(effectiveGraph, filters, [], null);
+  }, [effectiveGraph, filters]);
+
+  const allowedNodeIds = useMemo(
+    () => new Set(filteredBaseNodes.map((n) => n.id)),
+    [filteredBaseNodes],
+  );
+
   const { nodes: visibleNodes, edges: visibleEdges } = useMemo(() => {
     if (!effectiveGraph) return { nodes: [], edges: [] };
-    return filterAndFocusGraph(effectiveGraph, filters, focusIds, null);
-  }, [effectiveGraph, filters, focusIds]);
+    return filterAndFocusGraph(
+      effectiveGraph,
+      filters,
+      focusIds,
+      focusDepth,
+      frontierExtraIds,
+    );
+  }, [effectiveGraph, filters, focusIds, focusDepth, frontierExtraIds]);
+
+  const hiddenNeighbors = useMemo(() => {
+    if (!effectiveGraph || focusIds.length === 0) return undefined;
+    const visibleSet = new Set(visibleNodes.map((n) => n.id));
+    return computeHiddenNeighborCounts(effectiveGraph, visibleSet, allowedNodeIds);
+  }, [effectiveGraph, focusIds.length, visibleNodes, allowedNodeIds]);
+
+  const allClusterKeys = useMemo(() => {
+    if (activeGroupBy === "none") return [];
+    const s = new Set<string>();
+    for (const n of visibleNodes) {
+      const ck = nodeClusterKey(n, activeGroupBy);
+      if (ck) s.add(ck);
+    }
+    return [...s];
+  }, [visibleNodes, activeGroupBy]);
+
+  const focusLabels = useMemo(() => {
+    if (!effectiveGraph || focusIds.length === 0) return [];
+    return focusIds.map(
+      (fid) => effectiveGraph.nodes.find((n) => n.id === fid)?.label ?? fid,
+    );
+  }, [effectiveGraph, focusIds]);
 
   const selectedNode = useMemo(() => {
     if (!effectiveGraph || !selectedId) return null;
@@ -156,6 +217,75 @@ export function App() {
     }
     return [...set];
   }, [effectiveGraph]);
+
+  const collapseLargeGraphIfNeeded = useCallback(
+    (mode: GroupByMode, currentFocusLen: number) => {
+      if (
+        mode !== "none" &&
+        (effectiveGraph?.nodes.length ?? 0) > 60 &&
+        currentFocusLen === 0
+      ) {
+        const nextCollapsed = new Set<string>();
+        for (const n of effectiveGraph?.nodes ?? []) {
+          const ck = nodeClusterKey(n, mode);
+          if (ck) nextCollapsed.add(ck);
+        }
+        setCollapsedSchemas(nextCollapsed);
+      } else {
+        setCollapsedSchemas(new Set());
+      }
+      setFitSeq((s) => s + 1);
+    },
+    [effectiveGraph],
+  );
+
+  const handleGroupByChange = useCallback(
+    (mode: GroupByMode) => {
+      setFilters((f) => ({ ...f, groupBy: mode, groupBySchema: mode === "schema" }));
+      collapseLargeGraphIfNeeded(mode, focusIds.length);
+    },
+    [focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
+  const handleFiltersChange = useCallback(
+    (next: FilterState) => {
+      const prevMode = filters.groupBy ?? (filters.groupBySchema ? "schema" : "none");
+      const nextMode = next.groupBy ?? (next.groupBySchema ? "schema" : "none");
+      setFilters(next);
+      if (nextMode !== prevMode) {
+        collapseLargeGraphIfNeeded(nextMode, focusIds.length);
+      }
+    },
+    [filters, focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
+  const handleClearFocus = useCallback(() => {
+    setFocusIds([]);
+    setFrontierExtraIds(new Set());
+    collapseLargeGraphIfNeeded(activeGroupBy, 0);
+  }, [activeGroupBy, collapseLargeGraphIfNeeded]);
+
+  const revealAndSelectNode = useCallback(
+    (nodeId: string) => {
+      if (effectiveGraph && activeGroupBy !== "none") {
+        const nd = effectiveGraph.nodes.find((n) => n.id === nodeId);
+        if (nd) {
+          const ck = nodeClusterKey(nd, activeGroupBy);
+          if (ck) {
+            setCollapsedSchemas((prev) => {
+              if (!prev.has(ck)) return prev;
+              const next = new Set(prev);
+              next.delete(ck);
+              return next;
+            });
+          }
+        }
+      }
+      setSelectedId(nodeId);
+      setCenterRequest((prev) => ({ id: nodeId, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [effectiveGraph, activeGroupBy],
+  );
 
   const handleOpenFile = useCallback(async () => {
     if (isTauriRuntime()) {
@@ -186,7 +316,9 @@ export function App() {
 
   const handleOpenFolder = useCallback(async () => {
     if (!isTauriRuntime()) {
-      notify("Directory scanning requires desktop Tauri runtime; select individual files or paste SQL/manifest in web mode.");
+      notify(
+        "Directory scanning requires desktop Tauri runtime; select individual files or paste SQL/manifest in web mode.",
+      );
       return;
     }
     try {
@@ -255,12 +387,37 @@ export function App() {
     });
   }, []);
 
-  const handleFocusNode = useCallback((nodeId: string) => {
-    setFocusIds((prev) =>
-      prev.length === 1 && prev[0] === nodeId ? [] : [nodeId],
-    );
-    setFitSeq((s) => s + 1);
-  }, []);
+  const handleFocusNode = useCallback(
+    (nodeId: string) => {
+      if (focusIds.length === 1 && focusIds[0] === nodeId) {
+        handleClearFocus();
+        return;
+      }
+      setFocusDepth({ upDepth: 2, downDepth: 2 });
+      setFrontierExtraIds(new Set());
+      setCollapsedSchemas(new Set());
+      setCenterRequest(null);
+      setFocusIds([nodeId]);
+      setFitSeq((s) => s + 1);
+    },
+    [focusIds, handleClearFocus],
+  );
+
+  const handleExpandFrontier = useCallback(
+    (nodeId: string, side: "up" | "down") => {
+      if (!effectiveGraph) return;
+      setFrontierExtraIds((prev) => {
+        const next = new Set(prev);
+        for (const e of effectiveGraph.edges) {
+          if (e.source === e.target) continue;
+          if (side === "up" && e.target === nodeId) next.add(e.source);
+          if (side === "down" && e.source === nodeId) next.add(e.target);
+        }
+        return next;
+      });
+    },
+    [effectiveGraph],
+  );
 
   const handleTraceColumn = useCallback(
     async (nodeId: string, columnName: string) => {
@@ -435,15 +592,14 @@ export function App() {
         onToggleTheme={() => setIsDark((d) => !d)}
         zenMode={filters.zenMode}
         onToggleZenMode={() => setFilters((f) => ({ ...f, zenMode: !f.zenMode }))}
+        groupBy={activeGroupBy}
+        onGroupByChange={handleGroupByChange}
         groupBySchema={filters.groupBySchema}
         onToggleGroupBySchema={() =>
-          setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
+          handleGroupByChange(activeGroupBy === "schema" ? "none" : "schema")
         }
         focusCount={focusIds.length}
-        onClearFocus={() => {
-          setFocusIds([]);
-          setFitSeq((s) => s + 1);
-        }}
+        onClearFocus={handleClearFocus}
         droppedCount={edits.droppedIds.length}
         canUndo={undoStack.length > 0}
         onUndo={handleUndo}
@@ -508,7 +664,11 @@ export function App() {
       {errorMsg && (
         <div className="px-4 py-2 bg-rose-500/12 border-b border-rose-500/30 text-xs text-rose-500 flex items-center justify-between gap-3">
           <span className="truncate">{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="font-semibold hover:underline">
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            className="font-semibold hover:underline"
+          >
             Dismiss
           </button>
         </div>
@@ -535,13 +695,19 @@ export function App() {
               graph={effectiveGraph}
               visibleNodes={visibleNodes}
               filters={filters}
-              onFiltersChange={setFilters}
+              onFiltersChange={handleFiltersChange}
               selectedId={selectedId}
               droppedIds={edits.droppedIds}
-              onSelectNode={(id) => {
-                setSelectedId(id);
-                setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+              collapsedSchemas={collapsedSchemas}
+              onCollapseAllClusters={() => {
+                setCollapsedSchemas(new Set(allClusterKeys));
+                setFitSeq((s) => s + 1);
               }}
+              onExpandAllClusters={() => {
+                setCollapsedSchemas(new Set());
+                setFitSeq((s) => s + 1);
+              }}
+              onSelectNode={revealAndSelectNode}
             />
           )}
 
@@ -553,6 +719,7 @@ export function App() {
             edges={visibleEdges}
             direction={filters.layout}
             groupBySchema={filters.groupBySchema}
+            groupBy={activeGroupBy}
             showColumnEdges={filters.showColumnEdges}
             collapsedSchemas={collapsedSchemas}
             expandedNodes={expandedNodes}
@@ -565,6 +732,10 @@ export function App() {
             isDark={isDark}
             columnTrace={columnTrace}
             pathTrace={pathTrace}
+            hiddenNeighbors={hiddenNeighbors}
+            clusterKeysCount={allClusterKeys.length}
+            focusLabels={focusLabels}
+            focusDepth={focusDepth}
             fitSeq={fitSeq}
             centerRequest={centerRequest}
             onSelectNode={handleSelectCanvasNode}
@@ -584,6 +755,22 @@ export function App() {
                 return next;
               })
             }
+            onCollapseAllClusters={() => {
+              setCollapsedSchemas(new Set(allClusterKeys));
+              setFitSeq((s) => s + 1);
+            }}
+            onExpandAllClusters={() => {
+              setCollapsedSchemas(new Set());
+              setFitSeq((s) => s + 1);
+            }}
+            onGroupByChange={handleGroupByChange}
+            onFocusDepthChange={(next) => {
+              setFocusDepth(next);
+              setFrontierExtraIds(new Set());
+              setFitSeq((s) => s + 1);
+            }}
+            onClearFocus={handleClearFocus}
+            onExpandFrontier={handleExpandFrontier}
             onTraceColumn={handleTraceColumn}
             onClearTrace={() => {
               setColumnTrace(null);
@@ -591,7 +778,7 @@ export function App() {
             }}
             onDirectionChange={(dir) => setFilters((f) => ({ ...f, layout: dir }))}
             onToggleGroupBySchema={() =>
-              setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
+              handleGroupByChange(activeGroupBy === "schema" ? "none" : "schema")
             }
             onToggleAutoExpandColumns={() => setAutoExpandColumns((v) => !v)}
             onExportSvg={handleExportSvg}
@@ -605,10 +792,7 @@ export function App() {
               isDropped={edits.droppedIds.includes(selectedNode.id)}
               isFocused={focusIds.includes(selectedNode.id)}
               columnTrace={columnTrace}
-              onSelectNode={(id) => {
-                setSelectedId(id);
-                setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
-              }}
+              onSelectNode={revealAndSelectNode}
               onFocusNode={handleFocusNode}
               onToggleDrop={handleToggleDrop}
               onTraceColumn={handleTraceColumn}
@@ -627,10 +811,7 @@ export function App() {
           open={searchOpen}
           nodes={effectiveGraph.nodes}
           onClose={() => setSearchOpen(false)}
-          onSelectNode={(id) => {
-            setSelectedId(id);
-            setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
-          }}
+          onSelectNode={revealAndSelectNode}
         />
       )}
 

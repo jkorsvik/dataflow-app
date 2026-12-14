@@ -139,16 +139,25 @@ export interface EditState {
 }
 
 export type LayoutDirection = "LR" | "TB";
+export type GroupByMode = "none" | "schema" | "folder" | "layer";
+
+export interface FocusDepth {
+  upDepth: number | null;
+  downDepth: number | null;
+}
 
 export interface FilterState {
   showCtes: boolean;
   hideOrphans: boolean;
   highlightCycles: boolean;
   types: NodeType[];
+  classes?: string[];
+  materializations?: string[];
   database: string;
   folder: string;
   mainDb: string;
   layout: LayoutDirection;
+  groupBy?: GroupByMode;
   groupBySchema: boolean;
   showColumnEdges: boolean;
   zenMode: boolean;

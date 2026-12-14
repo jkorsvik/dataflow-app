@@ -13,7 +13,10 @@ import { TopBar } from "./components/TopBar";
 import {
   applyEditsToGraph,
   computeDropScript,
+  computeHiddenNeighborCounts,
   filterAndFocusGraph,
+  getAdaptiveGraphDefaults,
+  nodeClusterKey,
   pathsBetween,
   renderMermaid,
   traceColumnLineage,
@@ -23,6 +26,8 @@ import type {
   DataFlowGraph,
   EditState,
   FilterState,
+  FocusDepth,
+  GroupByMode,
   PathsBetweenResult,
 } from "./types/graph";
 
@@ -45,11 +50,14 @@ const DEFAULT_FILTERS: FilterState = {
   hideOrphans: false,
   highlightCycles: false,
   types: [],
+  classes: [],
+  materializations: [],
   database: "",
   folder: "",
   mainDb: "",
   layout: "LR",
-  groupBySchema: true,
+  groupBy: "none",
+  groupBySchema: false,
   showColumnEdges: false,
   zenMode: false,
 };
@@ -84,13 +92,34 @@ function loadPayload(): ViewerPayload | null {
 
 const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => {
   const rawGraph = payload?.graph ?? null;
-  const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
-  const [focusIds, setFocusIds] = useState<string[]>(payload?.focus ?? []);
+  const initialAdaptive = useMemo(
+    () => (rawGraph ? getAdaptiveGraphDefaults(rawGraph) : null),
+    [rawGraph],
+  );
+  const initialFocus = payload?.focus ?? [];
+
+  const [filters, setFilters] = useState<FilterState>(() =>
+    initialAdaptive
+      ? {
+          ...DEFAULT_FILTERS,
+          showCtes: initialAdaptive.showCtes,
+          groupBy: initialAdaptive.groupBy,
+          groupBySchema: initialAdaptive.groupBy === "schema",
+        }
+      : DEFAULT_FILTERS,
+  );
+  const [focusIds, setFocusIds] = useState<string[]>(initialFocus);
+  const [focusDepth, setFocusDepth] = useState<FocusDepth>({ upDepth: 2, downDepth: 2 });
+  const [frontierExtraIds, setFrontierExtraIds] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [columnTrace, setColumnTrace] = useState<ColumnTraceResult | null>(null);
   const [pathTrace, setPathTrace] = useState<PathsBetweenResult | null>(null);
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
-  const [collapsedSchemas, setCollapsedSchemas] = useState<Set<string>>(new Set());
+  const [collapsedSchemas, setCollapsedSchemas] = useState<Set<string>>(() =>
+    initialFocus.length === 0 && initialAdaptive
+      ? initialAdaptive.collapsedGroups
+      : new Set(),
+  );
   const [autoExpandColumns, setAutoExpandColumns] = useState(false);
   const [fitSeq, setFitSeq] = useState(0);
   const [centerRequest, setCenterRequest] = useState<{ id: string; seq: number } | null>(null);
@@ -124,10 +153,52 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
     return applyEditsToGraph(rawGraph, edits);
   }, [rawGraph, edits]);
 
+  const activeGroupBy: GroupByMode =
+    filters.groupBy ?? (filters.groupBySchema ? "schema" : "none");
+
+  const { nodes: filteredBaseNodes } = useMemo(() => {
+    if (!effectiveGraph) return { nodes: [], edges: [] };
+    return filterAndFocusGraph(effectiveGraph, filters, [], null);
+  }, [effectiveGraph, filters]);
+
+  const allowedNodeIds = useMemo(
+    () => new Set(filteredBaseNodes.map((n) => n.id)),
+    [filteredBaseNodes],
+  );
+
   const { nodes: visibleNodes, edges: visibleEdges } = useMemo(() => {
     if (!effectiveGraph) return { nodes: [], edges: [] };
-    return filterAndFocusGraph(effectiveGraph, filters, focusIds, null);
-  }, [effectiveGraph, filters, focusIds]);
+    return filterAndFocusGraph(
+      effectiveGraph,
+      filters,
+      focusIds,
+      focusDepth,
+      frontierExtraIds,
+    );
+  }, [effectiveGraph, filters, focusIds, focusDepth, frontierExtraIds]);
+
+  const hiddenNeighbors = useMemo(() => {
+    if (!effectiveGraph || focusIds.length === 0) return undefined;
+    const visibleSet = new Set(visibleNodes.map((n) => n.id));
+    return computeHiddenNeighborCounts(effectiveGraph, visibleSet, allowedNodeIds);
+  }, [effectiveGraph, focusIds.length, visibleNodes, allowedNodeIds]);
+
+  const allClusterKeys = useMemo(() => {
+    if (activeGroupBy === "none") return [];
+    const s = new Set<string>();
+    for (const n of visibleNodes) {
+      const ck = nodeClusterKey(n, activeGroupBy);
+      if (ck) s.add(ck);
+    }
+    return [...s];
+  }, [visibleNodes, activeGroupBy]);
+
+  const focusLabels = useMemo(() => {
+    if (!effectiveGraph || focusIds.length === 0) return [];
+    return focusIds.map(
+      (fid) => effectiveGraph.nodes.find((n) => n.id === fid)?.label ?? fid,
+    );
+  }, [effectiveGraph, focusIds]);
 
   const selectedNode = useMemo(() => {
     if (!effectiveGraph || !selectedId) return null;
@@ -143,12 +214,106 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
     return [...set];
   }, [effectiveGraph]);
 
-  const handleFocusNode = useCallback((nodeId: string) => {
-    setFocusIds((prev) =>
-      prev.length === 1 && prev[0] === nodeId ? [] : [nodeId],
-    );
-    setFitSeq((s) => s + 1);
-  }, []);
+  const collapseLargeGraphIfNeeded = useCallback(
+    (mode: GroupByMode, currentFocusLen: number) => {
+      if (
+        mode !== "none" &&
+        (effectiveGraph?.nodes.length ?? 0) > 60 &&
+        currentFocusLen === 0
+      ) {
+        const nextCollapsed = new Set<string>();
+        for (const n of effectiveGraph?.nodes ?? []) {
+          const ck = nodeClusterKey(n, mode);
+          if (ck) nextCollapsed.add(ck);
+        }
+        setCollapsedSchemas(nextCollapsed);
+      } else {
+        setCollapsedSchemas(new Set());
+      }
+      setFitSeq((s) => s + 1);
+    },
+    [effectiveGraph],
+  );
+
+  const handleGroupByChange = useCallback(
+    (mode: GroupByMode) => {
+      setFilters((f) => ({ ...f, groupBy: mode, groupBySchema: mode === "schema" }));
+      collapseLargeGraphIfNeeded(mode, focusIds.length);
+    },
+    [focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
+  const handleFiltersChange = useCallback(
+    (next: FilterState) => {
+      const prevMode = filters.groupBy ?? (filters.groupBySchema ? "schema" : "none");
+      const nextMode = next.groupBy ?? (next.groupBySchema ? "schema" : "none");
+      setFilters(next);
+      if (nextMode !== prevMode) {
+        collapseLargeGraphIfNeeded(nextMode, focusIds.length);
+      }
+    },
+    [filters, focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
+  const handleClearFocus = useCallback(() => {
+    setFocusIds([]);
+    setFrontierExtraIds(new Set());
+    collapseLargeGraphIfNeeded(activeGroupBy, 0);
+  }, [activeGroupBy, collapseLargeGraphIfNeeded]);
+
+  const revealAndSelectNode = useCallback(
+    (nodeId: string) => {
+      if (effectiveGraph && activeGroupBy !== "none") {
+        const nd = effectiveGraph.nodes.find((n) => n.id === nodeId);
+        if (nd) {
+          const ck = nodeClusterKey(nd, activeGroupBy);
+          if (ck) {
+            setCollapsedSchemas((prev) => {
+              if (!prev.has(ck)) return prev;
+              const next = new Set(prev);
+              next.delete(ck);
+              return next;
+            });
+          }
+        }
+      }
+      setSelectedId(nodeId);
+      setCenterRequest((prev) => ({ id: nodeId, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [effectiveGraph, activeGroupBy],
+  );
+
+  const handleFocusNode = useCallback(
+    (nodeId: string) => {
+      if (focusIds.length === 1 && focusIds[0] === nodeId) {
+        handleClearFocus();
+        return;
+      }
+      setFocusDepth({ upDepth: 2, downDepth: 2 });
+      setFrontierExtraIds(new Set());
+      setCollapsedSchemas(new Set());
+      setCenterRequest(null);
+      setFocusIds([nodeId]);
+      setFitSeq((s) => s + 1);
+    },
+    [focusIds, handleClearFocus],
+  );
+
+  const handleExpandFrontier = useCallback(
+    (nodeId: string, side: "up" | "down") => {
+      if (!effectiveGraph) return;
+      setFrontierExtraIds((prev) => {
+        const next = new Set(prev);
+        for (const e of effectiveGraph.edges) {
+          if (e.source === e.target) continue;
+          if (side === "up" && e.target === nodeId) next.add(e.source);
+          if (side === "down" && e.source === nodeId) next.add(e.target);
+        }
+        return next;
+      });
+    },
+    [effectiveGraph],
+  );
 
   const handleTraceColumn = useCallback(
     (nodeId: string, columnName: string) => {
@@ -252,15 +417,14 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
         onToggleTheme={() => setIsDark((d) => !d)}
         zenMode={filters.zenMode}
         onToggleZenMode={() => setFilters((f) => ({ ...f, zenMode: !f.zenMode }))}
+        groupBy={activeGroupBy}
+        onGroupByChange={handleGroupByChange}
         groupBySchema={filters.groupBySchema}
         onToggleGroupBySchema={() =>
-          setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
+          handleGroupByChange(activeGroupBy === "schema" ? "none" : "schema")
         }
         focusCount={focusIds.length}
-        onClearFocus={() => {
-          setFocusIds([]);
-          setFitSeq((s) => s + 1);
-        }}
+        onClearFocus={handleClearFocus}
         droppedCount={edits.droppedIds.length}
         canUndo={undoStack.length > 0}
         onUndo={() => {
@@ -316,13 +480,19 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
             graph={effectiveGraph}
             visibleNodes={visibleNodes}
             filters={filters}
-            onFiltersChange={setFilters}
+            onFiltersChange={handleFiltersChange}
             selectedId={selectedId}
             droppedIds={edits.droppedIds}
-            onSelectNode={(id) => {
-              setSelectedId(id);
-              setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+            collapsedSchemas={collapsedSchemas}
+            onCollapseAllClusters={() => {
+              setCollapsedSchemas(new Set(allClusterKeys));
+              setFitSeq((s) => s + 1);
             }}
+            onExpandAllClusters={() => {
+              setCollapsedSchemas(new Set());
+              setFitSeq((s) => s + 1);
+            }}
+            onSelectNode={revealAndSelectNode}
           />
         )}
 
@@ -331,6 +501,7 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
           edges={visibleEdges}
           direction={filters.layout}
           groupBySchema={filters.groupBySchema}
+          groupBy={activeGroupBy}
           showColumnEdges={filters.showColumnEdges}
           collapsedSchemas={collapsedSchemas}
           expandedNodes={expandedNodes}
@@ -343,6 +514,10 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
           isDark={isDark}
           columnTrace={columnTrace}
           pathTrace={pathTrace}
+          hiddenNeighbors={hiddenNeighbors}
+          clusterKeysCount={allClusterKeys.length}
+          focusLabels={focusLabels}
+          focusDepth={focusDepth}
           fitSeq={fitSeq}
           centerRequest={centerRequest}
           onSelectNode={handleSelectCanvasNode}
@@ -362,6 +537,22 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
               return next;
             })
           }
+          onCollapseAllClusters={() => {
+            setCollapsedSchemas(new Set(allClusterKeys));
+            setFitSeq((s) => s + 1);
+          }}
+          onExpandAllClusters={() => {
+            setCollapsedSchemas(new Set());
+            setFitSeq((s) => s + 1);
+          }}
+          onGroupByChange={handleGroupByChange}
+          onFocusDepthChange={(next) => {
+            setFocusDepth(next);
+            setFrontierExtraIds(new Set());
+            setFitSeq((s) => s + 1);
+          }}
+          onClearFocus={handleClearFocus}
+          onExpandFrontier={handleExpandFrontier}
           onTraceColumn={handleTraceColumn}
           onClearTrace={() => {
             setColumnTrace(null);
@@ -369,7 +560,7 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
           }}
           onDirectionChange={(dir) => setFilters((f) => ({ ...f, layout: dir }))}
           onToggleGroupBySchema={() =>
-            setFilters((f) => ({ ...f, groupBySchema: !f.groupBySchema }))
+            handleGroupByChange(activeGroupBy === "schema" ? "none" : "schema")
           }
           onToggleAutoExpandColumns={() => setAutoExpandColumns((v) => !v)}
           onLayoutSnapshot={(layout, state) => {
@@ -394,10 +585,7 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
             isDropped={edits.droppedIds.includes(selectedNode.id)}
             isFocused={focusIds.includes(selectedNode.id)}
             columnTrace={columnTrace}
-            onSelectNode={(id) => {
-              setSelectedId(id);
-              setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
-            }}
+            onSelectNode={revealAndSelectNode}
             onFocusNode={handleFocusNode}
             onToggleDrop={(nodeId) => {
               setUndoStack((prev) => [...prev.slice(-19), edits]);
@@ -425,10 +613,7 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
         open={searchOpen}
         nodes={effectiveGraph.nodes}
         onClose={() => setSearchOpen(false)}
-        onSelectNode={(id) => {
-          setSelectedId(id);
-          setCenterRequest((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
-        }}
+        onSelectNode={revealAndSelectNode}
       />
 
       <DropScriptModal
@@ -458,4 +643,3 @@ if (document.readyState === "loading") {
 } else {
   mount();
 }
-

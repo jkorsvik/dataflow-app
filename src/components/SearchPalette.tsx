@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { searchNodes } from "../lib/fuzzy";
-import { NODE_TYPE_META } from "../lib/graphUtils";
+import { getNodeDisplayMeta } from "../lib/graphUtils";
 import type { GraphNode } from "../types/graph";
 
 interface SearchPaletteProps {
@@ -91,15 +91,15 @@ export const SearchPalette: React.FC<SearchPaletteProps> = ({
         <div className="max-h-80 overflow-y-auto divide-y divide-[var(--df-border)]">
           {query.trim() === "" ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--df-text-subtle)]">
-              Type to search across {nodes.length} objects. Selecting a result centers the canvas on that node.
+              Type to search across {nodes.length} objects. Selecting a result reveals &amp; centers that node.
             </div>
           ) : matches.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--df-text-subtle)]">
-              No objects matched "{query}"
+              No objects matched &quot;{query}&quot;
             </div>
           ) : (
             matches.map(({ node }, idx) => {
-              const meta = NODE_TYPE_META[node.type] ?? NODE_TYPE_META.unknown;
+              const { classMeta, matMeta } = getNodeDisplayMeta(node);
               return (
                 <button
                   key={node.id}
@@ -114,7 +114,7 @@ export const SearchPalette: React.FC<SearchPaletteProps> = ({
                     <div className="flex items-center gap-2">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: meta.accent }}
+                        style={{ backgroundColor: classMeta.accent }}
                       />
                       <span className="text-sm font-medium text-[var(--df-text)] truncate">
                         {node.label}
@@ -125,12 +125,22 @@ export const SearchPalette: React.FC<SearchPaletteProps> = ({
                       {node.folder ? ` · ${node.folder}` : ""}
                     </div>
                   </div>
-                  <span
-                    className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full shrink-0"
-                    style={{ backgroundColor: `${meta.accent}22`, color: meta.accent }}
-                  >
-                    {meta.label}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {matMeta && matMeta.short !== classMeta.short && (
+                      <span
+                        className="text-[9px] font-bold font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--df-surface-2)]"
+                        style={{ color: matMeta.accent }}
+                      >
+                        {matMeta.short}
+                      </span>
+                    )}
+                    <span
+                      className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full"
+                      style={{ backgroundColor: `${classMeta.accent}22`, color: classMeta.accent }}
+                    >
+                      {classMeta.label}
+                    </span>
+                  </div>
                 </button>
               );
             })

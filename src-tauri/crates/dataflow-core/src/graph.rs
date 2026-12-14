@@ -525,11 +525,34 @@ pub fn generate_drop_script(
 
     for nid in topo.into_iter().rev() {
         if let Some(node) = node_map.get(nid.as_str()) {
-            let kw = match node.node_type {
-                NodeType::MaterializedView if resolved_dialect != Dialect::Snowflake => "MATERIALIZED VIEW",
-                NodeType::Wrapper => "WRAPPER",
-                NodeType::View | NodeType::BaseView | NodeType::DbtModel => "VIEW",
-                _ => "TABLE",
+            let kw = if node.node_type == NodeType::DbtModel {
+                let mat = node
+                    .metadata
+                    .get("materialized")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_lowercase();
+                if mat == "ephemeral" {
+                    continue;
+                }
+                match mat.as_str() {
+                    "table" | "incremental" => "TABLE",
+                    "materialized_view" if resolved_dialect != Dialect::Snowflake => {
+                        "MATERIALIZED VIEW"
+                    }
+                    "dynamic_table" => "DYNAMIC TABLE",
+                    _ => "VIEW",
+                }
+            } else {
+                match node.node_type {
+                    NodeType::MaterializedView if resolved_dialect != Dialect::Snowflake => {
+                        "MATERIALIZED VIEW"
+                    }
+                    NodeType::Wrapper => "WRAPPER",
+                    NodeType::View | NodeType::BaseView => "VIEW",
+                    _ => "TABLE",
+                }
             };
             lines.push(format!("DROP {kw} IF EXISTS {}{suffix};", node.full_name));
         }
