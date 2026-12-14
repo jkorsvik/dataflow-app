@@ -1,0 +1,115 @@
+name: Release Desktop App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      release_id: ${{ steps.rel.outputs.release_id }}
+      tag_name: ${{ steps.rel.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ensure draft GitHub release exists
+        id: rel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
+          if [ -z "$REL_ID" ]; then
+            gh release create "$TAG" --draft --title "DataFlow ${TAG}" --generate-notes --target "${GITHUB_SHA}"
+            REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+          fi
+          echo "release_id=${REL_ID}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--target aarch64-apple-darwin"
+            rust_target: "aarch64-apple-darwin"
+            cache_key: "macos-arm64"
+          - platform: macos-latest
+            args: "--target x86_64-apple-darwin"
+            rust_target: "x86_64-apple-darwin"
+            cache_key: "macos-x64"
+          - platform: ubuntu-22.04
+            args: ""
+            rust_target: ""
+            cache_key: "linux-x64"
+          - platform: ubuntu-22.04-arm
+            args: ""
+            rust_target: ""
+            cache_key: "linux-arm64"
+          - platform: windows-latest
+            args: ""
+            rust_target: ""
+            cache_key: "windows-x64"
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-22.04' || matrix.platform == 'ubuntu-22.04-arm'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.cache_key }}
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and upload Tauri installers
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        with:
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tauriScript: bun run tauri
+          uploadUpdaterJson: false
+          retryAttempts: 2
+          args: ${{ matrix.args }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false
