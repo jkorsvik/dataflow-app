@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import { DropScriptModal } from "./components/DropScriptModal";
 import { InspectorPanel } from "./components/InspectorPanel";
@@ -545,8 +545,8 @@ export function App() {
             />
           )}
 
-          <LineageCanvasWithRef
-            onLatestLayout={(layout, state) => {
+          <LineageCanvas
+            onLayoutSnapshot={(layout, state) => {
               latestLayoutRef.current = { layout, state };
             }}
             nodes={visibleNodes}
@@ -677,25 +677,5 @@ export function App() {
     </div>
   );
 }
-
-const LineageCanvasWithRef: React.FC<
-  React.ComponentProps<typeof LineageCanvas> & {
-    onLatestLayout: (layout: LayoutResult, state: CanvasVisualState) => void;
-  }
-> = ({ onLatestLayout, onExportSvg, onExportPng, ...rest }) => {
-  return (
-    <LineageCanvas
-      {...rest}
-      onExportSvg={(layout, state) => {
-        onLatestLayout(layout, state);
-        onExportSvg(layout, state);
-      }}
-      onExportPng={(layout, state) => {
-        onLatestLayout(layout, state);
-        onExportPng(layout, state);
-      }}
-    />
-  );
-};
 
 export default App;

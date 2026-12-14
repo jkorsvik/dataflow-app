@@ -181,7 +181,17 @@ mod tests {
         assert!(g
             .edges
             .iter()
-            .any(|e| e.kind == EdgeKind::Implementation));
+            .any(|e| e.kind == EdgeKind::Implementation && !e.column_lineage.is_empty()));
+
+        let trace = compute_column_trace(&g, "data_market.dm_executive_kpis", "gross_revenue");
+        assert!(
+            trace
+                .nodes
+                .iter()
+                .any(|[nid, col]| nid == "raw_erp.t_orders" && col == "total"),
+            "expected gross_revenue trace to reach raw_erp.t_orders.total across interface implementation, got {:?}",
+            trace.nodes
+        );
     }
 
     #[test]

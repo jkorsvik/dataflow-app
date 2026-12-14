@@ -1795,6 +1795,38 @@ impl DenodoParser {
             self.process_statement(&stmt_toks, &raw_stmt);
         }
 
+        for ((src_id, tgt_id, kind), mappings) in &mut self.edges {
+            if *kind != EdgeKind::Implementation || !mappings.is_empty() {
+                continue;
+            }
+            let (Some(src_node), Some(tgt_node)) = (self.nodes.get(src_id), self.nodes.get(tgt_id)) else {
+                continue;
+            };
+            if src_node.columns.is_empty() || tgt_node.columns.is_empty() {
+                continue;
+            }
+            let mut inferred = Vec::new();
+            for tgt_col in &tgt_node.columns {
+                if tgt_col.name.is_empty() {
+                    continue;
+                }
+                if let Some(src_col) = src_node
+                    .columns
+                    .iter()
+                    .find(|c| !c.name.is_empty() && c.name.eq_ignore_ascii_case(&tgt_col.name))
+                {
+                    inferred.push(ColumnMapping {
+                        source_column: src_col.name.clone(),
+                        target_column: tgt_col.name.clone(),
+                        transform: "direct".to_string(),
+                    });
+                }
+            }
+            if !inferred.is_empty() {
+                *mappings = merge_column_mappings(mappings, &inferred);
+            }
+        }
+
         let mut nodes: Vec<Node> = self.nodes.into_values().collect();
         nodes.sort_by(|a, b| a.id.cmp(&b.id));
         let edges: Vec<Edge> = self

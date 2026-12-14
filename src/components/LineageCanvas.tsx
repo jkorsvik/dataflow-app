@@ -58,6 +58,7 @@ interface LineageCanvasProps {
   onToggleAutoExpandColumns: () => void;
   onExportSvg: (layout: LayoutResult, state: CanvasVisualState) => void;
   onExportPng: (layout: LayoutResult, state: CanvasVisualState) => void;
+  onLayoutSnapshot?: (layout: LayoutResult, state: CanvasVisualState) => void;
 }
 
 const MIN_SCALE = 0.16;
@@ -92,6 +93,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   onToggleAutoExpandColumns,
   onExportSvg,
   onExportPng,
+  onLayoutSnapshot,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -158,6 +160,13 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       pathTrace,
     ],
   );
+
+  const onLayoutSnapshotRef = useRef(onLayoutSnapshot);
+  onLayoutSnapshotRef.current = onLayoutSnapshot;
+
+  useEffect(() => {
+    onLayoutSnapshotRef.current?.(layout, visualState);
+  }, [layout, visualState]);
 
   const animateViewportTo = useCallback((target: Viewport, durationMs = 220) => {
     if (animRef.current !== null) cancelAnimationFrame(animRef.current);
