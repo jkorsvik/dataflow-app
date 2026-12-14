@@ -28,9 +28,19 @@ jobs:
           fi
           REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
           if [ -z "$REL_ID" ]; then
-            gh release create "$TAG" --draft --title "DataFlow ${TAG}" --generate-notes --target "${GITHUB_SHA}"
-            REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1)
+            REL_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="${GITHUB_SHA}" \
+              -f name="DataFlow ${TAG}" \
+              -F draft=true \
+              -F generate_release_notes=true \
+              --jq '.id')
           fi
+          if [ -z "$REL_ID" ]; then
+            echo "Error: failed to determine release_id for ${TAG}" >&2
+            exit 1
+          fi
+          echo "Resolved release_id=${REL_ID} for tag=${TAG}"
           echo "release_id=${REL_ID}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
 
@@ -112,4 +122,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         run: |
+          test -n "$RELEASE_ID"
           gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false
