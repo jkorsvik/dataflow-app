@@ -18,7 +18,7 @@ export function fuzzyScore(query: string, candidate: string): number {
 
   if (cRaw === qRaw) return 1000;
   const rawIdx = cRaw.indexOf(qRaw);
-  if (rawIdx !== -1) return 780 - rawIdx;
+  if (rawIdx !== -1) return Math.max(1, 780 - rawIdx);
 
   const qNorm = normalizeFuzzy(qRaw);
   const cNorm = normalizeFuzzy(cRaw);
@@ -26,11 +26,11 @@ export function fuzzyScore(query: string, candidate: string): number {
 
   if (cNorm === qNorm) return 900;
   const normIdx = cNorm.indexOf(qNorm);
-  if (normIdx !== -1) return 660 - normIdx;
+  if (normIdx !== -1) return Math.max(1, 660 - normIdx);
 
   const tokens = qNorm.split(" ").filter(Boolean);
   if (tokens.length > 1 && tokens.every((tok) => cNorm.includes(tok))) {
-    return 520 - cNorm.length * 0.2;
+    return Math.max(1, 520 - cNorm.length * 0.2);
   }
 
   const qCompact = qNorm.replace(/\s+/g, "");
@@ -101,6 +101,9 @@ function snippet(value: string, pos: number) {
 export function searchCatalog(nodes: GraphNode[], query: string): CatalogMatch[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
+  const split = Math.max(q.lastIndexOf("."), q.lastIndexOf(" "));
+  const qualifier = split > 0 ? normalizeFuzzy(q.slice(0, split)) : "";
+  const suffix = q.slice(split + 1);
   const hits: CatalogMatch[] = [];
   for (const node of nodes) {
     const name = Math.max(
@@ -112,7 +115,10 @@ export function searchCatalog(nodes: GraphNode[], query: string): CatalogMatch[]
     const tag = node.tags.find((t) => t.toLowerCase().includes(q));
     const owner = getNodeOwner(node);
     let score = name;
-    let reason = node.full_name;
+    // dbt resources can share a display name across packages. Show the unique ID
+    // when a second copy of the label would hide which package owns the field.
+    const context = node.full_name === node.label ? node.id : node.full_name;
+    let reason = context;
     if (name < 500) {
       if (tag) {
         score = 560;
@@ -129,24 +135,25 @@ export function searchCatalog(nodes: GraphNode[], query: string): CatalogMatch[]
       }
     }
     if (score) hits.push({ kind: "object", node, score, reason });
+    const qualified =
+      qualifier && suffix &&
+      (normalizeFuzzy(node.full_name).includes(qualifier) || normalizeFuzzy(node.id).includes(qualifier));
     for (const column of node.columns ?? []) {
       const bare = fuzzyScore(q, column.name);
       // Match a qualified name only if part of the query belongs to the field.
-      const split = Math.max(q.lastIndexOf("."), q.lastIndexOf(" "));
-      const qualified =
-        split > 0 &&
-        split < q.length - 1 &&
-        column.name.toLowerCase().includes(q.slice(split + 1)) &&
-        normalizeFuzzy(node.full_name).includes(normalizeFuzzy(q.slice(0, split)));
       const pos = column.description.toLowerCase().indexOf(q);
-      const fieldScore = Math.max(bare, qualified ? 980 : 0, pos >= 0 ? 505 : 0);
+      const fieldScore = Math.max(
+        bare,
+        qualified && column.name.toLowerCase().includes(suffix) ? 980 : 0,
+        pos >= 0 ? 505 : 0,
+      );
       if (fieldScore)
         hits.push({
           kind: "column",
           node,
           column: column.name,
           score: fieldScore,
-          reason: node.full_name + (pos >= 0 && bare < 500 ? " · " + snippet(column.description, pos) : ""),
+          reason: context + (pos >= 0 && bare < 500 ? " · " + snippet(column.description, pos) : ""),
         });
     }
     if (node.definition) {

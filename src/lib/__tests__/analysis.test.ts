@@ -121,6 +121,24 @@ describe("finding and tracing a column", () => {
     expect(searchCatalog(g.nodes, "net income")[0].kind).toBe("column");
     expect(searchCatalog(g.nodes, "sum(amount)")[0].kind).toBe("code");
   });
+  it("disambiguates metrics and identically named fields from different dbt packages", () => {
+    const metrics = ["east", "west"].map((pkg): GraphNode => ({
+      ...node("metric." + pkg + ".revenue"),
+      type: "dbt_metric",
+      label: "revenue",
+      full_name: "revenue",
+      columns: [field("revenue")],
+    }));
+    const results = searchCatalog(metrics, "revenue");
+    expect(results).toHaveLength(4);
+    for (const hit of results) expect(hit.reason).toBe(hit.node.id);
+    const match = searchCatalog(metrics, "metric.west.revenue.revenue")[0];
+    expect([match.kind, match.node.id]).toEqual(["column", "metric.west.revenue"]);
+  });
+  it("retains matches at the end of long qualified field names", () => {
+    const id = "a".repeat(780) + "total";
+    expect(searchCatalog([{ ...node("report"), columns: [field(id)] }], "total")[0]?.column).toBe(id);
+  });
   it("distinguishes aggregation and renaming without following siblings or inventing missing mappings", () => {
     const trace = traceColumnLineage(g, "revenue_summary", "REVENUE");
     expect(trace.nodes).toEqual([

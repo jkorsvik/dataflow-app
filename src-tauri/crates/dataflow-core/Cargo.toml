@@ -8,6 +8,10 @@ description = "Core SQL, Denodo VQL, and dbt AST/column-lineage engine for DataF
 default = ["fs"]
 fs = ["dep:walkdir", "dep:serde-saphyr"]
 
+[[example]]
+name = "parse_project"
+required-features = ["fs"]
+
 [dependencies]
 regex = "1"
 serde = { version = "1", features = ["derive"] }

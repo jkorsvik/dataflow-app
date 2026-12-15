@@ -94,10 +94,10 @@ bun scripts/check-release.ts
 bun run typecheck
 bun run test
 bun run build
-(cd src-tauri && cargo test --locked --workspace && cargo clippy --locked --workspace --all-targets -- -D warnings)
+(cd src-tauri && cargo fmt --all --check && cargo test --locked --workspace && cargo clippy --locked --workspace --all-targets -- -D warnings)
 ```
 
 - Run `VITE_BENCHMARK=1 bun run test` to include timings for five grouping configurations on a synthetic 1,000-object warehouse. This measures layout, excluding parsing and browser painting.
-- After `uv sync --locked --dev` in the adjacent generator, run `bun scripts/check-parity.ts ../dataflow-generator`. It compares dialects, typed objects, named columns, typed dependencies, column mappings and snapshot changes on the Snowflake, BigQuery and Denodo examples. A small sales query checks an aggregation and a renamed field across all 13 SQL dialect settings.
+- After `uv sync --locked --dev` in the adjacent generator, run `bun scripts/check-parity.ts ../dataflow-generator`. It compares dialects, typed objects, named columns, typed dependencies, column mappings and snapshot changes on the Snowflake, BigQuery and Denodo examples. A small sales query checks an aggregation and a renamed field across all 13 SQL dialect settings. The final check compares the entire orders project graph from Rust and Python. Pass extra project paths after the generator path to compare your own dbt fixtures. Run locally as differences can include SQL.
 - Run `python scripts/smoke.py --built` to test the production browser build on a temporary loopback server. Set `AXE_CORE=node_modules/axe-core/axe.min.js` for accessibility scans.
 - With Vite on port 1420 and Python Playwright and Chromium available, run `python scripts/smoke.py ../dataflow-generator/example/index.html`. Set `DATAFLOW_URL` or `CHROMIUM` to override defaults. Set `AXE_CORE` to a local `axe.min.js` to include automated WCAG checks. The script opens downloads with networking disabled and can check additional HTML paths.

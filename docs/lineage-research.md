@@ -36,12 +36,24 @@ The before and after views used a 1440 × 900 Chromium viewport. These are fixtu
 | Review cross-schema dependencies | Treating a general SQL view as an architectural layer generated six misleading findings on Snowflake. | Layer checks use declared or dbt-derived evidence. A pair of opposite group relationships alone cannot establish an object cycle. |
 | Share a report | A full export could include the source file path, SQL and private descriptions. | The optional structural projection drops those fields. It keeps names, types, keys, relationships and their mapping categories. Recipients can still learn the structure of the system. |
 
+## Check a number defined outside SQL
+
+The dbt [metric definitions][dbt-metrics] and [semantic models][dbt-models] explain why a metric can depend on other metrics, a filtered expression or a time window. A reviewer needs the definition behind each step. In the [orders example](../examples/dbt_orders), search for `weekly_sales` and select **Trace column**. The first step shows the one-week window. Expand `gross_sales` to see `gross_sales - deductions`, where `deductions` refers to `discount`. Selecting **dbt Metric** instead opens the object. The search result shows the package ID to distinguish projects that use the same name.
+
+I also tested the two parsers on the 34 project, model and seed files from [dbt Labs' Jaffle Shop][jaffle] without compiling templates or connecting to a warehouse. Both returned the same graph with 80 objects including 23 metrics, 76 links and 283 field mappings. Of the 76 links, 63 had field mappings. Both reported five models with unresolved macros. This checks agreement between parsers. Runtime behavior still needs validation against actual data.
+
+To reproduce, use a clean checkout of the linked revision, with no generated manifest. From the app repository, run `bun scripts/check-parity.ts ../dataflow-generator ../jaffle-shop` after the [verification prerequisites](../README.md#verification).
+
+[dbt-metrics]: https://github.com/dbt-labs/docs.getdbt.com/blob/61d18381093e47ea14b66929f394b25b365cdb9e/website/docs/docs/build/metrics-overview.md
+[dbt-models]: https://github.com/dbt-labs/docs.getdbt.com/blob/61d18381093e47ea14b66929f394b25b365cdb9e/website/docs/docs/build/semantic-models.md
+[jaffle]: https://github.com/dbt-labs/jaffle-shop/tree/5beb145b00f5465ec759cfcdd9745e858818cf95
+
 ## Boundaries that affect decisions
 
 - **Evidence quality.** Coverage counts links with one or more mappings. Even complete link coverage can miss individual expressions, macros, dynamic SQL and runtime consumers. Start from a compiled dbt manifest when available. Inspect warnings and target SQL before acting.
 - **Change detection.** Matching uses object IDs. A changed ID usually appears as an addition and a removal. Definition comparison is textual after trimming and normalizing line endings. Two structurally identical files can produce different data. Comparing a structure-only file limits both sides to structural fields.
 - **Scope.** Impact walks the loaded graph independently of the visible diagram. A graph imported from a focused export already has a narrower boundary. A saved workspace is a local snapshot. Reload the source to update it.
-- **Release evidence.** The [verification steps](../README.md#verification) cover local parsing, keyboard and touch interaction, change detection, report exports and offline reopening. Automated accessibility checks need complementary assistive-technology and user testing. Real warehouse samples, signed installers and cross-platform tests remain release checks.
+- **Release evidence.** The [verification steps](../README.md#verification) cover local parsing, keyboard and touch interaction, change detection, report exports and offline reopening. The [release workflow](../.github/workflows/release.yml) exercises Windows, macOS and Linux packages. Publisher signing, testing with assistive technology and validating representative warehouse samples remain separate checks.
 
 [dbt-find]: https://github.com/dbt-labs/docs.getdbt.com/blob/61d18381093e47ea14b66929f394b25b365cdb9e/website/docs/docs/explore/explore-projects.md
 [dbt-field]: https://github.com/dbt-labs/docs.getdbt.com/blob/61d18381093e47ea14b66929f394b25b365cdb9e/website/docs/docs/explore/column-level-lineage.md

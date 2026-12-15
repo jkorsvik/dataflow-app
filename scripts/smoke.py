@@ -161,6 +161,14 @@ def check_headers(page):
 def check_trace(page):
     search(page, "gmv_usd")
     expect(page.locator('[role="option"]').first).to_contain_text("Trace column")
+    initial = page.viewport_size
+    for width in [320, 390, 480, 660]:
+        page.set_viewport_size({"width": width, "height": 720})
+        expect(page.locator(".result-action").first).to_be_visible()
+        assert page.evaluate("""() => [...document.querySelectorAll(
+            '.palette, .palette .search-modes, .palette .key-hints, .palette [role=option]'
+        )].every(el => el.scrollWidth <= el.clientWidth + 1)"""), width
+    page.set_viewport_size(initial)
     audit(page, "global search")
     key(page, "Enter")
     expect(page.locator(".trace-panel h2")).to_have_text("gmv_usd")

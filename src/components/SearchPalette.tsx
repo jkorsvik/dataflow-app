@@ -108,7 +108,7 @@ export function SearchPalette({ graph, onClose, onChoose, onApplySelector }: Pro
             {modes[key]}
           </button>
         ))}
-        {query && (
+        {query.trim() && (
           <span role="status">
             {filtered.length} {filtered.length === 1 ? "match" : "matches"}
           </span>
@@ -197,7 +197,7 @@ export function SearchPalette({ graph, onClose, onChoose, onApplySelector }: Pro
             )}
             <span className="result-text">
               <b>{column || node.label}</b>
-              <span>{reason}</span>
+              {reason !== (column || node.label) && <span>{reason}</span>}
             </span>
             <span className="result-action">
               {column ? "Trace column" : kind === "code" ? "View SQL" : NODE_TYPE_META[node.type]?.label}

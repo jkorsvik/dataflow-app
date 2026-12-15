@@ -190,7 +190,12 @@
   .report-filters .inline-search { flex-basis: 100%; }
   .dialog-heading h2 { font-size: 17px; }
   .dialog-subtitle, .dialog-footer.note { font-size: 11.5px; }
-  .segment svg, .result-action { display: none; }
+  .segment svg { display: none; }
+  .palette { margin-top: min(5dvh, 28px); }
+  .palette .dialog-content { max-height: 88dvh; }
+  .search-modes { flex-wrap: wrap; gap: 4px; }
+  .search-modes button { padding: 7px 8px; }
+  .key-hints { flex-wrap: wrap; }
   .segment span { font-size: 11px; }
   .baseline-picker { padding: 15px; }
   .compare-sources, .code-pair { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
@@ -202,6 +207,30 @@
   .change-detail { padding: 5px 12px 10px; }
   .report-dialog .dialog-content { overflow: auto; }
   .report-rows { min-height: 160px; }
+}
+
+@media (max-width: 480px) {
+  .search-head { padding: 10px 10px 8px 14px; gap: 7px; }
+  .search-head input { font-size: 16px; }
+  .search-modes { gap: 2px; padding: 3px 8px 8px; }
+  .search-modes button { padding: 8px 6px; }
+  .search-results > button:has(.result-text) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 11px 9px;
+    gap: 3px 8px;
+    min-height: 48px;
+  }
+  .search-results .object-icon { grid-row: 1 / 3; }
+  .result-text { display: contents; }
+  .result-text b { grid-area: 1 / 2; }
+  .result-text span { grid-area: 2 / 2 / 3 / -1; }
+  .result-action { grid-area: 1 / 3; }
+  .key-hints { gap: 4px; padding-inline: 8px; justify-content: center; }
+  .key-hints kbd:nth-of-type(n+3) { margin-left: 3px; }
+}
+@media (pointer: coarse) and (max-width: 670px) {
+  .palette .key-hints { display: none; }
 }
 
 .drop-options { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 15px 0; }

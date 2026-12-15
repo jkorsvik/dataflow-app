@@ -89,4 +89,25 @@ for (const { value: dialect } of DIALECT_OPTIONS) {
     failures++;
   }
 }
+// The desktop app also reads project folders. Test the complete serialized graph
+// (including warnings and metric metadata), beyond the browser's SQL comparisons.
+const orders = resolve(import.meta.dir, "../examples/dbt_orders");
+for (const path of [orders, ...process.argv.slice(3).map((p) => resolve(p))]) {
+  const result = Bun.spawnSync([
+    "cargo", "run", "--quiet", "--locked", "--manifest-path", "src-tauri/Cargo.toml",
+    "-p", "dataflow-core", "--example", "parse_project", "--", path,
+  ]);
+  if (!result.success) throw Error(result.stderr.toString());
+  const app: DataFlowGraph = JSON.parse(result.stdout.toString());
+  const python = parseWithCli(path, "auto");
+  deepStrictEqual(app, python);
+  const metrics = app.nodes.filter((node) => node.type === "dbt_metric").length;
+  const mappings = app.edges.reduce((count, edge) => count + (edge.column_lineage?.length ?? 0), 0);
+  if (path === orders) {
+    deepStrictEqual([app.nodes.length, app.edges.length, mappings, app.warnings], [12, 13, 31, []]);
+    const weekly = app.nodes.find((node) => node.id === "metric.shop.weekly_sales");
+    deepStrictEqual(weekly?.metadata.window, "1 week");
+  }
+  console.log("Project", path, app.nodes.length, "objects,", app.edges.length, "links,", metrics, "metrics,", mappings, "mappings passed");
+}
 if (failures) process.exit(1);
