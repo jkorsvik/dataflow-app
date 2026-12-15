@@ -102,3 +102,59 @@ fn dbt_folder_preserves_yaml_metadata_and_excludes_packages_and_backups() {
     assert!(connects(&source.id, &model.id));
     assert!(connects(&model.id, &exposure.id));
 }
+
+#[test]
+fn script_preview_preserves_order_across_ctes_and_rejects_ambiguous_names() {
+    let graph = parse_content(
+        "CREATE TABLE z_base(id INT); CREATE VIEW a_view AS WITH pass AS (SELECT * FROM z_base) SELECT * FROM pass;",
+        Dialect::Postgres, "path.sql",
+    ).unwrap();
+    for include in [false, true] {
+        let mut targets = vec!["z_base".to_owned()];
+        if !include {
+            targets.push("a_view".into());
+        }
+        let preview = generate_drop_script(&graph, &targets, false, include, None);
+        assert_eq!(
+            preview
+                .lines()
+                .filter(|l| l.starts_with("DROP "))
+                .collect::<Vec<_>>(),
+            [
+                "DROP VIEW IF EXISTS a_view;",
+                "DROP TABLE IF EXISTS z_base;"
+            ]
+        );
+    }
+    let graph = parse_content(
+        "CREATE TABLE a.total (id INT); CREATE TABLE b.total (id INT);",
+        Dialect::Postgres,
+        "duplicate.sql",
+    )
+    .unwrap();
+    let preview = generate_drop_script(&graph, &["total".into()], false, false, None);
+    assert!(preview.starts_with("-- Ambiguous target"), "{preview}");
+}
+
+#[test]
+fn script_preview_checks_imported_identifiers_and_keeps_comments_on_one_line() {
+    let mut graph = parse_content(
+        "CREATE TABLE orders (id INT);",
+        Dialect::Postgres,
+        "names.sql",
+    )
+    .unwrap();
+    let id = "order\nhistory".to_owned();
+    graph.nodes[0].id = id.clone();
+    graph.nodes[0].full_name = "reports.Sales reports".into();
+    let preview = generate_drop_script(&graph, std::slice::from_ref(&id), false, false, None);
+    assert!(
+        preview.contains("DROP TABLE IF EXISTS reports.\"Sales reports\";"),
+        "{preview}"
+    );
+    assert_eq!(preview.lines().count(), 3);
+    graph.nodes[0].full_name = "incomplete;".into();
+    let preview = generate_drop_script(&graph, &[id], false, false, None);
+    assert!(preview.lines().all(|l| l.starts_with("-- ")));
+    assert!(preview.contains("manual review"));
+}

@@ -1158,6 +1158,22 @@ export function computeHiddenNeighborCounts(
   return counts;
 }
 
+// Never treat names from imported snapshots as fragments of SQL.
+function dropName(name: string, dialect: Dialect): string | null {
+  const parts: string[] = [];
+  for (const part of name.split(".")) {
+    if (/^[a-z_][a-z_0-9]*$/i.test(part)) parts.push(part);
+    else if (!/^[\p{L}\p{N}_@#$ \-]+$/u.test(part) || part !== part.trim() || part.includes("--")) return null;
+    else if (["mysql", "spark", "bigquery"].includes(dialect)) parts.push("`" + part + "`");
+    else if (dialect === "tsql") parts.push("[" + part + "]");
+    else if (dialect === "dbt" || dialect === "auto") return null;
+    else parts.push('"' + part + '"');
+  }
+  return parts.join(".");
+}
+
+const sqlComment = (text: string) => text.replace(/[\s\u0000\u0085]+/gu, " ").trim();
+
 export function computeDropScript(
   graph: DataFlowGraph,
   targets: string[],
@@ -1171,8 +1187,8 @@ export function computeDropScript(
   const resolved = targets.filter((t) => nodeMap.has(t));
 
   const lines: string[] = [
-    `-- DataFlow DROP script (${dialect}) — reverse topological order`,
-    `-- Requested targets: ${targets.join(", ")}`,
+    `-- DataFlow DROP script (${sqlComment(dialect)}) — reverse topological order`,
+    `-- Requested targets: ${sqlComment(targets.join(", "))}`,
   ];
 
   if (resolved.length === 0) {
@@ -1180,23 +1196,19 @@ export function computeDropScript(
     return lines.join("\n");
   }
 
-  const dropSet = new Set<string>(resolved);
-  if (includeDependents) {
-    const { down } = buildAdjacency(graph.nodes, graph.edges);
-    for (const tid of resolved) {
-      for (const d of bfsLineage(down, tid, null)) {
-        const dn = nodeMap.get(d);
-        if (
-          dn &&
-          !["cte", "dbt_exposure", "dbt_metric", "dbt_semantic_model"].includes(dn.type)
-        ) {
-          dropSet.add(d);
-        }
-      }
+  const explicit = new Set(resolved);
+  const { down, up } = buildAdjacency(graph.nodes, graph.edges);
+  const reachable = (adj: Map<string, Set<string>>) => {
+    const visited = new Set(resolved);
+    for (const id of visited) {
+      for (const next of adj.get(id) ?? []) visited.add(next);
     }
-  }
-
-  const subNodes = [...dropSet].map((id) => nodeMap.get(id)!).filter(Boolean);
+    return visited;
+  };
+  // Keep CTEs and unmarked intermediates until after ordering.
+  const paths = reachable(down);
+  const ancestors = includeDependents ? null : reachable(up);
+  const subNodes = graph.nodes.filter((n) => paths.has(n.id) && (!ancestors || ancestors.has(n.id)));
   const { down: subDown } = buildAdjacency(subNodes, graph.edges);
   const inDeg = new Map<string, number>();
   for (const n of subNodes) inDeg.set(n.id, 0);
@@ -1224,7 +1236,7 @@ export function computeDropScript(
   const seen = new Set(topo);
   const remaining = subNodes.map((n) => n.id).filter((id) => !seen.has(id)).sort();
   if (remaining.length > 0) {
-    lines.push(`-- WARNING: Dependency cycle detected among: ${remaining.join(", ")}`);
+    lines.push(`-- WARNING: Dependency cycle detected among: ${sqlComment(remaining.join(", "))}`);
     topo.push(...remaining);
   }
 
@@ -1232,6 +1244,10 @@ export function computeDropScript(
   for (const id of topo.reverse()) {
     const node = nodeMap.get(id);
     if (!node) continue;
+    if (
+      !explicit.has(id) &&
+      (!includeDependents || ["cte", "dbt_exposure", "dbt_metric", "dbt_semantic_model", "datasource"].includes(node.type))
+    ) continue;
     let kw = "TABLE";
     if (node.type === "dbt_model") {
       const mat = metadataText(node, "materialized")
@@ -1247,10 +1263,15 @@ export function computeDropScript(
     else if (node.type === "materialized_view") kw = "MATERIALIZED VIEW";
     else if (node.type === "view" || node.type === "base_view") kw = "VIEW";
     else if (!["table", "dbt_seed", "dbt_snapshot"].includes(node.type)) {
-      lines.push(`-- Skipped non-physical or unresolved object: ${node.full_name}`);
+      lines.push(`-- Skipped non-physical or unresolved object: ${sqlComment(node.full_name)}`);
       continue;
     }
-    lines.push(`DROP ${kw} IF EXISTS ${node.full_name}${suffix};`);
+    const name = dropName(node.full_name, dialect);
+    if (!name) {
+      lines.push(`-- Skipped identifier requiring manual review: ${sqlComment(id)}`);
+      continue;
+    }
+    lines.push(`DROP ${kw} IF EXISTS ${name}${suffix};`);
   }
 
   return lines.join("\n");

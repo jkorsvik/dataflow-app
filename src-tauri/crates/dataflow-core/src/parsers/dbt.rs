@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
 #[cfg(feature = "fs")]
-use std::path::Path;
+mod project;
+#[cfg(feature = "fs")]
+pub use project::parse_dbt_project;
+mod metrics;
 
 fn json_str(val: &Value, key: &str) -> String {
     val.get(key)
@@ -121,6 +124,7 @@ fn sanitize_ident(s: &str) -> String {
 
 struct JinjaSubstituted {
     sql: String,
+    unresolved: bool,
     surrogate_to_dbt_id: HashMap<String, String>,
     referenced_nodes: Vec<(String, NodeType, EdgeKind, String)>,
     config_schema: String,
@@ -231,8 +235,23 @@ fn substitute_jinja_sql(
     let tag_block_re = TAG_BLOCK_RE.get_or_init(|| Regex::new(r"(?s)\{%-?.*?-?%\}").unwrap());
     let tag_expr_re = TAG_EXPR_RE.get_or_init(|| Regex::new(r"(?s)\{\{-?.*?-?\}\}").unwrap());
 
-    let vars = parse_jinja_vars(raw);
-    let cleaned_comments = comment_re.replace_all(raw, " ").to_string();
+    let cleaned_comments = comment_re.replace_all(raw, " ");
+    let vars = parse_jinja_vars(&cleaned_comments);
+    // Only substitute literal ref/source assignments. Project code is never run.
+    static BIND_RE: OnceLock<Regex> = OnceLock::new();
+    static USE_RE: OnceLock<Regex> = OnceLock::new();
+    let bind = BIND_RE.get_or_init(|| {
+        Regex::new(r"(?is)\{%-?\s*set\s+(\w+)\s*=\s*((?:ref|source)\s*\([^)]*\))\s*-?%\}").unwrap()
+    });
+    let uses = USE_RE.get_or_init(|| Regex::new(r"\{\{-?\s*(\w+)\s*-?\}\}").unwrap());
+    let assignments: HashMap<_, _> = bind
+        .captures_iter(&cleaned_comments)
+        .map(|c| (c[1].to_lowercase(), format!("{{{{ {} }}}}", &c[2])))
+        .collect();
+    let without_bindings = bind.replace_all(&cleaned_comments, " ");
+    let cleaned_comments = uses.replace_all(&without_bindings, |c: &regex::Captures<'_>| {
+        assignments.get(&c[1].to_lowercase()).cloned().unwrap_or_else(|| c[0].to_string())
+    });
 
     let mut config_schema = String::new();
     let mut config_database = String::new();
@@ -255,6 +274,7 @@ fn substitute_jinja_sql(
     let mut surrogate_to_dbt_id = HashMap::new();
     let mut referenced_nodes = Vec::new();
     let mut surr_counter = 0usize;
+    let mut unresolved = false;
 
     let after_ref = ref_re
         .replace_all(&without_config, |caps: &regex::Captures<'_>| {
@@ -280,10 +300,12 @@ fn substitute_jinja_sql(
                 }
             }
             if model.is_empty() {
+                unresolved = true;
                 return "unknown_ref".to_string();
             }
             let dbt_id = known_id_by_name
                 .get(&model.to_lowercase())
+                .filter(|id| pkg.is_empty() || pkg == default_project || id.split('.').nth(1) == Some(&pkg))
                 .cloned()
                 .unwrap_or_else(|| {
                     let p = if pkg.is_empty() { default_project } else { &pkg };
@@ -292,7 +314,12 @@ fn substitute_jinja_sql(
             surr_counter += 1;
             let surr = format!("dbt_ref__{}_{surr_counter}", sanitize_ident(&model));
             surrogate_to_dbt_id.insert(surr.clone(), dbt_id.clone());
-            referenced_nodes.push((dbt_id, NodeType::DbtModel, EdgeKind::DbtRef, model));
+            let kind = match dbt_id.split('.').next() {
+                Some("seed") => NodeType::DbtSeed,
+                Some("snapshot") => NodeType::DbtSnapshot,
+                _ => NodeType::DbtModel,
+            };
+            referenced_nodes.push((dbt_id, kind, EdgeKind::DbtRef, model));
             surr
         })
         .to_string();
@@ -319,6 +346,7 @@ fn substitute_jinja_sql(
                 tbl_name = pos[1].clone();
             }
             if src_name.is_empty() || tbl_name.is_empty() {
+                unresolved = true;
                 return "unknown_source".to_string();
             }
             let dbt_id = known_id_by_src
@@ -343,10 +371,19 @@ fn substitute_jinja_sql(
         .to_string();
 
     let after_blocks = tag_block_re.replace_all(&after_source, " ").to_string();
-    let final_sql = tag_expr_re.replace_all(&after_blocks, " 1 ").to_string();
+    unresolved |= tag_expr_re.is_match(&after_blocks);
+    // A macro can supply the entire query in a CTE. Keep its boundary intact
+    // without inventing a field name or allowing the macro to hide later CTEs.
+    static CTE_MACRO: OnceLock<Regex> = OnceLock::new();
+    let cte_macro = CTE_MACRO.get_or_init(|| {
+        Regex::new(r"(?is)(\bas\s*\(\s*)\{\{[^{}]*\}\}(\s*\))").unwrap()
+    });
+    let queries = cte_macro.replace_all(&after_blocks, "${1} SELECT * ${2}");
+    let final_sql = tag_expr_re.replace_all(&queries, " 1 ").to_string();
 
     JinjaSubstituted {
         sql: final_sql,
+        unresolved,
         surrogate_to_dbt_id,
         referenced_nodes,
         config_schema,
@@ -635,6 +672,9 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                 node.description = json_str(item, "description");
                 node.tags = json_tags(item);
                 node.columns = extract_json_columns(item);
+                if ntype == NodeType::DbtMetric {
+                    metrics::annotate(&mut node, item);
+                }
                 let layer = classify_dbt_layer(node.node_type, &node.label, "", "", &node.tags, "");
                 node.metadata
                     .insert("layer".to_string(), Value::String(layer.to_string()));
@@ -856,572 +896,227 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
     Ok(graph)
 }
 
-fn target_model_identity(source: &str, default_project: &str) -> (String, String) {
-    let trimmed = source.trim();
-    if trimmed.is_empty()
-        || trimmed == "pasted_sql"
-        || trimmed == "<string>"
-        || trimmed == "inline"
-    {
-        return ("model.dbt_model".to_string(), "dbt_model".to_string());
-    }
-    // Source names may come from a different OS. Never put a parent path in a model ID.
-    let filename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    let stem = filename
-        .rsplit_once('.')
-        .filter(|(_, ext)| ext.eq_ignore_ascii_case("sql"))
-        .map_or(filename, |(stem, _)| stem);
-    let label = stem.to_string();
-    let id = if default_project.is_empty() || default_project == "dbt" {
-        format!("model.{stem}")
+fn model_node(content: &str, source: &str, project: Option<&str>, is_snapshot: bool) -> Node {
+    static SNAPSHOT_RE: OnceLock<Regex> = OnceLock::new();
+    let snapshot = SNAPSHOT_RE
+        .get_or_init(|| {
+            Regex::new(r"(?is)\{%-?\s*snapshot\s+([A-Za-z_][A-Za-z0-9_]*)\s*-?%\}").unwrap()
+        })
+        .captures(content);
+    let (kind, prefix) = if snapshot.is_some() || is_snapshot {
+        (NodeType::DbtSnapshot, "snapshot")
     } else {
-        format!("model.{default_project}.{stem}")
+        (NodeType::DbtModel, "model")
     };
-    (id, label)
+    // Source names may come from a different OS. Never put a parent path in a model ID.
+    let name = if let Some(cap) = snapshot {
+        cap[1].to_string()
+    } else if matches!(source.trim(), "" | "pasted_sql" | "<string>" | "inline") {
+        "dbt_model".to_string()
+    } else {
+        let filename = source.trim().rsplit(['/', '\\']).next().unwrap_or(source);
+        filename
+            .rsplit_once('.')
+            .filter(|(_, ext)| ext.eq_ignore_ascii_case("sql"))
+            .map_or(filename, |(stem, _)| stem)
+            .to_string()
+    };
+    let id = match project {
+        Some(p) => format!("{prefix}.{p}.{name}"),
+        None => format!("{prefix}.{name}"),
+    };
+    let mut node = Node::new(id, &name, &name, kind);
+    node.definition = Some(content.trim().to_owned());
+    node
+}
+
+fn relation_name(database: &str, schema: &str, identifier: &str) -> String {
+    [database, schema, identifier]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Use offsets into the original file, so that inspecting a CTE shows the
+/// user's Jinja, comments and quoting instead of temporary parser identifiers.
+fn cte_definitions(raw: &str) -> HashMap<String, &str> {
+    use crate::parsers::denodo::tokenize_vql;
+    static JINJA: OnceLock<Regex> = OnceLock::new();
+    let tags = JINJA.get_or_init(|| Regex::new(r"(?s)\{(?:\{.*?\}|%.*?%|#.*?#)\}").unwrap());
+    let masked = tags.replace_all(raw, |m: &regex::Captures<'_>| " ".repeat(m[0].len()));
+    let tokens = tokenize_vql(&masked);
+    let mut stack = Vec::new();
+    let mut definitions = HashMap::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.is_sym("(") {
+            stack.push(i);
+        } else if token.is_sym(")") {
+            let Some(open) = stack.pop() else { continue };
+            if open >= 2 && tokens[open - 1].is_kw("as") && tokens[open - 2].is_ident() {
+                let key = tokens[open - 2].value.to_lowercase();
+                let value = raw[tokens[open].pos + 1..token.pos].trim();
+                definitions.entry(key).and_modify(|body| *body = "").or_insert(value);
+            }
+        }
+    }
+    definitions
+}
+
+#[derive(Default)]
+struct DbtGraph {
+    nodes: BTreeMap<String, Node>,
+    edges: BTreeMap<(String, String, EdgeKind), Vec<ColumnMapping>>,
+    warnings: Vec<String>,
+}
+
+impl DbtGraph {
+    fn add_edge(&mut self, source: &str, target: &str, kind: EdgeKind, cols: &[ColumnMapping]) {
+        if source == target || !self.nodes.contains_key(source) || !self.nodes.contains_key(target)
+        {
+            return;
+        }
+        let mappings = self
+            .edges
+            .entry((source.to_owned(), target.to_owned(), kind))
+            .or_default();
+        *mappings = merge_column_mappings(mappings, cols);
+    }
+
+    fn apply_sql(
+        &mut self,
+        id: &str,
+        subst: JinjaSubstituted,
+        known_cols: &mut HashMap<String, Vec<ColumnInfo>>,
+    ) {
+        if subst.unresolved {
+            self.warnings.push(format!(
+                "{id}: Unexpanded dbt macros can leave gaps in field lineage."
+            ));
+        }
+        for (uid, kind, _, label) in &subst.referenced_nodes {
+            self.nodes.entry(uid.clone()).or_insert_with(|| {
+                let mut node = Node::new(uid, label, label, *kind);
+                if *kind == NodeType::DbtSource {
+                    if let Some((src, _)) = label.split_once('.') {
+                        node.folder = src.to_owned();
+                        node.metadata.insert("source_name".into(), src.into());
+                    }
+                }
+                node
+            });
+        }
+
+        let (cols, mut ctes, edges) = extract_dbt_sql_lineage(
+            &subst.sql,
+            Dialect::Postgres,
+            id,
+            &subst.surrogate_to_dbt_id,
+            known_cols,
+        );
+        let target = self
+            .nodes
+            .get_mut(id)
+            .expect("model is registered before parsing its SQL");
+        if !subst.config_schema.is_empty() {
+            target.schema = subst.config_schema;
+        }
+        if !subst.config_database.is_empty() {
+            target.database = subst.config_database;
+        }
+        let alias = if subst.config_alias.is_empty() {
+            &target.label
+        } else {
+            &subst.config_alias
+        };
+        target.full_name = relation_name(&target.database, &target.schema, alias);
+        if !subst.config_materialized.is_empty() {
+            target.metadata.insert(
+                "materialized".into(),
+                subst.config_materialized.to_lowercase().into(),
+            );
+        }
+        target.columns = merge_columns(&target.columns, &cols);
+        known_cols.insert(id.to_owned(), target.columns.clone());
+        if !ctes.is_empty() {
+            let definitions = cte_definitions(target.definition.as_deref().unwrap_or(""));
+            for node in &mut ctes {
+                node.definition = definitions.get(&node.label.to_lowercase())
+                    .filter(|sql| !sql.is_empty()).map(|sql| (*sql).to_owned());
+                let parent = node.id.rsplit_once("::cte::").map_or(id, |(parent, _)| parent);
+                node.metadata.insert("parent_id".into(), parent.into());
+                let path = node.id.strip_prefix(id).unwrap_or(&node.label).replace("::cte::", ".");
+                node.full_name = format!("{}{path}", target.full_name);
+            }
+            for node in ctes {
+                self.nodes.insert(node.id.clone(), node);
+            }
+        }
+
+        let mut connected = HashSet::new();
+        for edge in edges {
+            if self.nodes.contains_key(&edge.source) && self.nodes.contains_key(&edge.target) {
+                self.add_edge(&edge.source, &edge.target, edge.kind, &edge.column_lineage);
+                connected.insert(edge.source);
+            }
+        }
+        // Preserve declared dependencies when SQL is incomplete, without bypassing a CTE.
+        for (uid, _, kind, _) in &subst.referenced_nodes {
+            if !connected.contains(uid) {
+                self.add_edge(uid, id, *kind, &[]);
+            }
+        }
+    }
+
+    fn finish(mut self, source: &str) -> DataFlowGraph {
+        for node in self.nodes.values_mut() {
+            let mat = node
+                .metadata
+                .get("materialized")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let layer = classify_dbt_layer(
+                node.node_type,
+                &node.label,
+                &node.folder,
+                &node.schema,
+                &node.tags,
+                mat,
+            );
+            node.metadata.insert("layer".into(), layer.into());
+        }
+        let mut graph = DataFlowGraph {
+            version: "2.1".to_owned(),
+            source: source.to_owned(),
+            dialect: Dialect::Dbt,
+            nodes: self.nodes.into_values().collect(),
+            edges: self
+                .edges
+                .into_iter()
+                .map(|((source, target, kind), column_lineage)| Edge {
+                    source,
+                    target,
+                    kind,
+                    column_lineage,
+                })
+                .collect(),
+            warnings: self.warnings,
+            stats: GraphStats::default(),
+        };
+        graph.stats = compute_stats(&graph);
+        graph
+    }
 }
 
 pub fn parse_dbt_sql(content: &str, source: &str) -> Result<DataFlowGraph, String> {
-    parse_dbt_sql_with_context(content, source, "dbt", NodeType::DbtModel, &HashMap::new())
-}
-
-fn parse_dbt_sql_with_context(
-    content: &str,
-    source: &str,
-    project: &str,
-    node_type: NodeType,
-    known_cols: &HashMap<String, Vec<ColumnInfo>>,
-) -> Result<DataFlowGraph, String> {
-    static SNAPSHOT_RE: OnceLock<Regex> = OnceLock::new();
-    let snapshot_re = SNAPSHOT_RE
-        .get_or_init(|| Regex::new(r"(?is)\{%-?\s*snapshot\s+([A-Za-z_][A-Za-z0-9_]*)\s*-?%\}").unwrap());
-
     if content.trim().is_empty() {
-        return Err("Empty dbt SQL input.".to_string());
+        return Err("Empty dbt SQL input.".to_owned());
     }
-
-    let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
-    let mut edges: BTreeMap<(String, String, EdgeKind), Vec<ColumnMapping>> = BTreeMap::new();
-
-    let mut target_type = node_type;
-    let (mut target_id, mut label) = target_model_identity(source, project);
-    if let Some(cap) = snapshot_re.captures(content) {
-        let sname = cap[1].to_string();
-        target_type = NodeType::DbtSnapshot;
-        target_id = if project.is_empty() || project == "dbt" {
-            format!("snapshot.{sname}")
-        } else {
-            format!("snapshot.{project}.{sname}")
-        };
-        label = sname;
-    }
-
-    let subst = substitute_jinja_sql(content, project, &HashMap::new(), &HashMap::new());
-    if !subst.config_alias.is_empty() {
-        label = subst.config_alias.clone();
-    }
-
-    let mut target_node = Node::new(target_id.clone(), label, target_id.clone(), target_type);
-    target_node.schema = subst.config_schema;
-    target_node.database = subst.config_database;
-    target_node.definition = Some(content.to_string());
-    let mat_lower = subst.config_materialized.trim().to_lowercase();
-    if !mat_lower.is_empty() {
-        target_node
-            .metadata
-            .insert("materialized".to_string(), Value::String(mat_lower.clone()));
-    }
-    let layer = classify_dbt_layer(
-        target_node.node_type,
-        &target_node.label,
-        &target_node.folder,
-        &target_node.schema,
-        &target_node.tags,
-        &mat_lower,
-    );
-    target_node
-        .metadata
-        .insert("layer".to_string(), Value::String(layer.to_string()));
-
-    for (ref_id, ref_type, edge_kind, ref_label) in &subst.referenced_nodes {
-        nodes
-            .entry(ref_id.clone())
-            .or_insert_with(|| Node::new(ref_id.clone(), ref_label.clone(), ref_id.clone(), *ref_type));
-        edges
-            .entry((ref_id.clone(), target_id.clone(), *edge_kind))
-            .or_default();
-    }
-
-    let (out_cols, cte_nodes, sql_edges) = extract_dbt_sql_lineage(
-        &subst.sql,
-        Dialect::Postgres,
-        &target_id,
-        &subst.surrogate_to_dbt_id,
-        known_cols,
-    );
-    target_node.columns = out_cols;
-    nodes.insert(target_id.clone(), target_node);
-
-    for cn in cte_nodes {
-        nodes.entry(cn.id.clone()).or_insert(cn);
-    }
-    for e in sql_edges {
-        if nodes.contains_key(&e.source) && nodes.contains_key(&e.target) {
-            let entry = edges
-                .entry((e.source, e.target, e.kind))
-                .or_default();
-            *entry = merge_column_mappings(entry, &e.column_lineage);
-        }
-    }
-
-    let edge_list: Vec<Edge> = edges
-        .into_iter()
-        .map(|((source, target, kind), column_lineage)| Edge {
-            source,
-            target,
-            kind,
-            column_lineage,
-        })
-        .collect();
-
-    let mut graph = DataFlowGraph {
-        version: "2.1".to_string(),
-        source: source.to_string(),
-        dialect: Dialect::Dbt,
-        nodes: nodes.into_values().collect(),
-        edges: edge_list,
-        warnings: Vec::new(),
-        stats: GraphStats::default(),
-    };
-    graph.stats = compute_stats(&graph);
-    Ok(graph)
-}
-
-#[cfg(feature = "fs")]
-pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
-    use crate::{graph::merge_graphs, source_text::read_source};
-
-    let root = dir.canonicalize().map_err(|e| e.to_string())?;
-    let mut warnings = Vec::new();
-    let manifest_path = dir.join("target").join("manifest.json");
-    if manifest_path.is_file() {
-        let manifest = if manifest_path
-            .canonicalize()
-            .is_ok_and(|p| p.starts_with(&root))
-        {
-            read_source(&manifest_path)
-                .and_then(|content| parse_dbt_manifest(&content, &manifest_path.to_string_lossy()))
-        } else {
-            Err("Manifest is outside the selected project.".to_string())
-        };
-        match manifest {
-            Ok(graph) => return Ok(graph),
-            Err(err) => warnings.push(format!(
-                "Could not load target/manifest.json. Scanning project files instead. {err}"
-            )),
-        }
-    }
-
-    let project_file = dir.join("dbt_project.yml");
-    let config = if project_file.is_file() {
-        if !project_file
-            .canonicalize()
-            .is_ok_and(|p| p.starts_with(&root))
-        {
-            return Err("dbt_project.yml is outside the selected project.".to_string());
-        }
-        let raw = read_source(&project_file)?;
-        serde_saphyr::from_str::<Value>(&raw)
-            .map_err(|_| "Could not parse dbt_project.yml. Check its YAML syntax.".to_string())?
-    } else {
-        Value::Null
-    };
-    let mut project_name = json_str(&config, "name");
-    if project_name.is_empty() {
-        project_name = dir
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("dbt")
-            .to_string();
-    }
-
-    let mut folders = |key: &str, default: &str| -> Result<Vec<std::path::PathBuf>, String> {
-        let Some(paths) = config.get(key) else {
-            return Ok(vec![default.into()]);
-        };
-        let error = || format!("Expected a list of folders for {key} in dbt_project.yml.");
-        let mut result = Vec::new();
-        for path in paths.as_array().ok_or_else(error)? {
-            let name = path.as_str().ok_or_else(error)?;
-            let path = dir.join(name);
-            if path.is_dir() {
-                let resolved = path.canonicalize().map_err(|e| e.to_string())?;
-                match resolved.strip_prefix(&root) {
-                    Ok(rel) => result.push(rel.to_path_buf()),
-                    Err(_) => warnings.push(format!(
-                        "Skipped {key} folder outside the selected project: {name}"
-                    )),
-                }
-            }
-        }
-        Ok(result)
-    };
-    let models = folders("model-paths", "models")?;
-    let seeds = folders("seed-paths", "seeds")?;
-    let snapshots = folders("snapshot-paths", "snapshots")?;
-
-    let mut extra_nodes: BTreeMap<String, Node> = BTreeMap::new();
-    let mut extra_edges: Vec<Edge> = Vec::new();
-    let mut yml_files = Vec::new();
-    let mut sql_files = Vec::new();
-    let mut seed_files = Vec::new();
-
-    for entry in walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
-        e.depth() == 0 || !matches!(e.file_name().to_str(), Some("target" | "dbt_packages"))
-    }) {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => {
-                warnings.push(error.to_string());
-                continue;
-            }
-        };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let p = entry.path();
-        let rel = p.strip_prefix(dir).unwrap_or(p);
-        let in_models = models.iter().any(|m| rel.starts_with(m));
-        let in_seeds = seeds.iter().any(|m| rel.starts_with(m));
-        let in_snapshots = snapshots.iter().any(|m| rel.starts_with(m));
-        let ext = p
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        match ext.as_str() {
-            "yml" | "yaml" if in_models || in_seeds || in_snapshots => {
-                yml_files.push(p.to_path_buf())
-            }
-            "sql" if in_models || in_snapshots => sql_files.push((p.to_path_buf(), in_snapshots)),
-            "csv" if in_seeds => seed_files.push(p.to_path_buf()),
-            _ => {}
-        }
-    }
-    yml_files.sort();
-    sql_files.sort();
-    seed_files.sort();
-
-    for sf in &seed_files {
-        let raw = match read_source(sf) {
-            Ok(content) => content,
-            Err(err) => {
-                warnings.push(err);
-                continue;
-            }
-        };
-        let stem = sf.file_stem().and_then(|s| s.to_str()).unwrap_or("seed");
-        let uid = format!("seed.{project_name}.{stem}");
-        let mut nd = Node::new(
-            uid.clone(),
-            stem.to_string(),
-            uid.clone(),
-            NodeType::DbtSeed,
-        );
-        if let Some(header) = raw.lines().next() {
-            nd.columns = header
-                .split(',')
-                .map(|c| c.trim().trim_matches('"').trim_matches('\''))
-                .filter(|c| !c.is_empty())
-                .map(|c| ColumnInfo {
-                    name: c.to_string(),
-                    ..Default::default()
-                })
-                .collect();
-        }
-        nd.metadata
-            .insert("layer".into(), Value::String("seed".into()));
-        extra_nodes.insert(uid, nd);
-    }
-
-    for yf in &yml_files {
-        let raw = match read_source(yf) {
-            Ok(content) => content,
-            Err(err) => {
-                warnings.push(err);
-                continue;
-            }
-        };
-        let Ok(doc) = serde_saphyr::from_str::<Value>(&raw) else {
-            warnings.push(format!("Could not parse YAML in {}.", yf.display()));
-            continue;
-        };
-        if let Some(sources) = doc.get("sources").and_then(|s| s.as_array()) {
-            for src in sources {
-                let sname = json_str(src, "name");
-                let schema = {
-                    let s = json_str(src, "schema");
-                    if s.is_empty() {
-                        sname.clone()
-                    } else {
-                        s
-                    }
-                };
-                let db = json_str(src, "database");
-                if let Some(tables) = src.get("tables").and_then(|t| t.as_array()) {
-                    for tbl in tables {
-                        let tname = json_str(tbl, "name");
-                        if sname.is_empty() || tname.is_empty() {
-                            continue;
-                        }
-                        let uid = format!("source.{project_name}.{sname}.{tname}");
-                        let mut nd = Node::new(
-                            uid.clone(),
-                            format!("{sname}.{tname}"),
-                            uid.clone(),
-                            NodeType::DbtSource,
-                        );
-                        nd.database = db.clone();
-                        nd.schema = schema.clone();
-                        nd.folder = sname.clone();
-                        nd.description = json_str(tbl, "description");
-                        nd.metadata
-                            .insert("source_name".into(), Value::String(sname.clone()));
-                        nd.metadata
-                            .insert("layer".into(), Value::String("source".into()));
-                        if let Some(cols) = tbl.get("columns").and_then(|c| c.as_array()) {
-                            nd.columns = cols
-                                .iter()
-                                .map(|c| ColumnInfo {
-                                    name: json_str(c, "name"),
-                                    data_type: json_str(c, "data_type"),
-                                    description: json_str(c, "description"),
-                                    ..Default::default()
-                                })
-                                .filter(|c| !c.name.is_empty())
-                                .collect();
-                        }
-                        extra_nodes.insert(uid, nd);
-                    }
-                }
-            }
-        }
-        if let Some(models) = doc.get("models").and_then(|m| m.as_array()) {
-            for m in models {
-                let mname = json_str(m, "name");
-                if mname.is_empty() {
-                    continue;
-                }
-                let uid = format!("model.{project_name}.{mname}");
-                let mut nd = Node::new(uid.clone(), mname, uid.clone(), NodeType::DbtModel);
-                nd.description = json_str(m, "description");
-                if let Some(cols) = m.get("columns").and_then(|c| c.as_array()) {
-                    nd.columns = cols
-                        .iter()
-                        .map(|c| ColumnInfo {
-                            name: json_str(c, "name"),
-                            data_type: json_str(c, "data_type"),
-                            description: json_str(c, "description"),
-                            ..Default::default()
-                        })
-                        .filter(|c| !c.name.is_empty())
-                        .collect();
-                }
-                let layer = classify_dbt_layer(
-                    NodeType::DbtModel,
-                    &nd.label,
-                    &nd.folder,
-                    &nd.schema,
-                    &nd.tags,
-                    "",
-                );
-                nd.metadata
-                    .insert("layer".into(), Value::String(layer.into()));
-                extra_nodes
-                    .entry(uid)
-                    .and_modify(|prev| prev.merge_from(nd.clone()))
-                    .or_insert(nd);
-            }
-        }
-        if let Some(sms) = doc.get("semantic_models").and_then(|s| s.as_array()) {
-            for sm in sms {
-                let smname = json_str(sm, "name");
-                if smname.is_empty() {
-                    continue;
-                }
-                let uid = format!("semantic_model.{project_name}.{smname}");
-                let mut nd =
-                    Node::new(uid.clone(), smname, uid.clone(), NodeType::DbtSemanticModel);
-                nd.description = json_str(sm, "description");
-                nd.metadata
-                    .insert("layer".into(), Value::String("semantic".into()));
-                let model_ref = json_str(sm, "model");
-                if !model_ref.is_empty() {
-                    let subst = substitute_jinja_sql(
-                        &format!("{{{{ {model_ref} }}}}"),
-                        &project_name,
-                        &HashMap::new(),
-                        &HashMap::new(),
-                    );
-                    for (ref_id, _, _, _) in subst.referenced_nodes {
-                        extra_edges.push(Edge {
-                            source: ref_id,
-                            target: uid.clone(),
-                            kind: EdgeKind::DbtRef,
-                            column_lineage: Vec::new(),
-                        });
-                    }
-                }
-                extra_nodes.insert(uid, nd);
-            }
-        }
-        if let Some(metrics) = doc.get("metrics").and_then(|m| m.as_array()) {
-            for met in metrics {
-                let mname = json_str(met, "name");
-                if mname.is_empty() {
-                    continue;
-                }
-                let uid = format!("metric.{project_name}.{mname}");
-                let mut nd = Node::new(uid.clone(), mname, uid.clone(), NodeType::DbtMetric);
-                nd.description = json_str(met, "description");
-                nd.metadata
-                    .insert("layer".into(), Value::String("metric".into()));
-                extra_nodes.insert(uid, nd);
-            }
-        }
-        if let Some(exposures) = doc.get("exposures").and_then(|e| e.as_array()) {
-            for ex in exposures {
-                let ename = json_str(ex, "name");
-                if ename.is_empty() {
-                    continue;
-                }
-                let uid = format!("exposure.{project_name}.{ename}");
-                let mut nd = Node::new(uid.clone(), ename, uid.clone(), NodeType::DbtExposure);
-                nd.description = json_str(ex, "description");
-                nd.metadata
-                    .insert("layer".into(), Value::String("exposure".into()));
-                if let Some(deps) = ex.get("depends_on").and_then(|d| d.as_array()) {
-                    for d in deps {
-                        if let Some(ds) = d.as_str() {
-                            let subst = substitute_jinja_sql(
-                                &format!("{{{{ {ds} }}}}"),
-                                &project_name,
-                                &HashMap::new(),
-                                &HashMap::new(),
-                            );
-                            for (ref_id, _, _, _) in subst.referenced_nodes {
-                                extra_edges.push(Edge {
-                                    source: ref_id,
-                                    target: uid.clone(),
-                                    kind: EdgeKind::DbtExposure,
-                                    column_lineage: Vec::new(),
-                                });
-                            }
-                        }
-                    }
-                }
-                extra_nodes.insert(uid, nd);
-            }
-        }
-    }
-
-    let known_cols: HashMap<String, Vec<ColumnInfo>> = extra_nodes
-        .iter()
-        .map(|(k, v)| (k.clone(), v.columns.clone()))
-        .collect();
-
-    let mut base_graph = DataFlowGraph {
-        version: "2.1".to_string(),
-        source: dir.to_string_lossy().to_string(),
-        dialect: Dialect::Dbt,
-        nodes: extra_nodes.into_values().collect(),
-        edges: extra_edges,
-        warnings,
-        stats: GraphStats::default(),
-    };
-    base_graph.stats = compute_stats(&base_graph);
-
-    for (sf, is_snapshot) in sql_files {
-        let raw = match read_source(&sf) {
-            Ok(content) => content,
-            Err(err) => {
-                base_graph.warnings.push(err);
-                continue;
-            }
-        };
-        let rel = sf.strip_prefix(dir).unwrap_or(&sf).to_string_lossy();
-        let ntype = if is_snapshot {
-            NodeType::DbtSnapshot
-        } else {
-            NodeType::DbtModel
-        };
-        match parse_dbt_sql_with_context(
-            &raw,
-            &sf.to_string_lossy(),
-            &project_name,
-            ntype,
-            &known_cols,
-        ) {
-            Err(err) => base_graph.warnings.push(format!("{rel}: {err}")),
-            Ok(mut g) => {
-                let folder = Path::new(&*rel)
-                    .parent()
-                    .map(|p| p.to_string_lossy().replace('\\', "/"))
-                    .filter(|f| !f.is_empty() && f != ".")
-                    .unwrap_or_default();
-                if !folder.is_empty() {
-                    let target_id = format!(
-                        "{}.{project_name}.{}",
-                        if ntype == NodeType::DbtSnapshot {
-                            "snapshot"
-                        } else {
-                            "model"
-                        },
-                        sf.file_stem().and_then(|s| s.to_str()).unwrap_or("")
-                    );
-                    for nd in &mut g.nodes {
-                        if nd.id == target_id && nd.folder.is_empty() {
-                            nd.folder = folder.clone();
-                        }
-                    }
-                }
-                base_graph = merge_graphs(base_graph, g);
-            }
-        }
-    }
-
-    if base_graph.nodes.is_empty() {
-        let hint = base_graph
-            .warnings
-            .first()
-            .map(String::as_str)
-            .unwrap_or("");
-        return Err(format!(
-            "No dbt models, sources, or seeds found in {}. {hint}",
-            dir.display()
-        ));
-    }
-    for nd in &mut base_graph.nodes {
-        let mat = nd
-            .metadata
-            .get("materialized")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_lowercase();
-        if !mat.is_empty() {
-            nd.metadata
-                .insert("materialized".into(), Value::String(mat.clone()));
-        }
-        let layer = classify_dbt_layer(
-            nd.node_type,
-            &nd.label,
-            &nd.folder,
-            &nd.schema,
-            &nd.tags,
-            &mat,
-        );
-        nd.metadata
-            .insert("layer".into(), Value::String(layer.into()));
-    }
-    base_graph.stats = compute_stats(&base_graph);
-    Ok(base_graph)
+    let model = model_node(content, source, None, false);
+    let id = model.id.clone();
+    let sql = substitute_jinja_sql(content, "dbt", &HashMap::new(), &HashMap::new());
+    let mut graph = DbtGraph::default();
+    graph.nodes.insert(id.clone(), model);
+    graph.apply_sql(&id, sql, &mut HashMap::new());
+    Ok(graph.finish(source))
 }

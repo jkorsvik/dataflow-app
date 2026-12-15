@@ -445,6 +445,36 @@ pub fn topological_order(graph: &DataFlowGraph, subset: Option<&HashSet<String>>
     (order, cycle_groups)
 }
 
+fn drop_name(name: &str, dialect: Dialect) -> Option<String> {
+    // Imported identifiers are data. Never interpolate arbitrary SQL from a report.
+    let mut parts = Vec::new();
+    for part in name.split('.') {
+        let first = part.chars().next()?;
+        if (first.is_ascii_alphabetic() || first == '_')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            parts.push(part.to_owned());
+            continue;
+        }
+        if part.trim() != part || part.contains("--")
+            || !part.chars().all(|c| c.is_alphanumeric() || "_@#$ -".contains(c))
+        {
+            return None;
+        }
+        parts.push(match dialect {
+            Dialect::Mysql | Dialect::Spark | Dialect::Bigquery => format!("`{part}`"),
+            Dialect::Tsql => format!("[{part}]"),
+            Dialect::Auto | Dialect::Dbt => return None,
+            _ => format!("\"{part}\""),
+        });
+    }
+    Some(parts.join("."))
+}
+
+fn comment(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").replace('\0', "")
+}
+
 pub fn generate_drop_script(
     graph: &DataFlowGraph,
     targets: &[String],
@@ -452,11 +482,18 @@ pub fn generate_drop_script(
     include_dependents: bool,
     dialect: Option<Dialect>,
 ) -> String {
-    let (resolved, _) = resolve_node_ids(graph, targets);
+    let mut resolved = Vec::new();
+    for target in targets {
+        let (matches, _) = resolve_node_ids(graph, std::slice::from_ref(target));
+        if matches.len() > 1 {
+            return format!("-- Ambiguous target {}. Use an exact object ID.", comment(target));
+        }
+        resolved.extend(matches);
+    }
     let resolved_dialect = dialect.unwrap_or(graph.dialect);
     let mut lines = vec![
         format!("-- DataFlow DROP script ({}) — reverse topological order", resolved_dialect.as_str()),
-        format!("-- Requested targets: {}", targets.join(", ")),
+        format!("-- Requested targets: {}", comment(&targets.join(", "))),
     ];
 
     if resolved.is_empty() {
@@ -465,32 +502,31 @@ pub fn generate_drop_script(
     }
 
     let node_map: HashMap<&str, &Node> = graph.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let explicit: HashSet<String> = resolved.iter().cloned().collect();
-    let mut drop_set: HashSet<String> = explicit;
-
-    if include_dependents {
-        for nid in &resolved {
-            for d in descendants(graph, nid, None) {
-                if let Some(dn) = node_map.get(d.as_str()) {
-                    if !matches!(
-                        dn.node_type,
-                        NodeType::Cte
-                            | NodeType::DbtExposure
-                            | NodeType::DbtMetric
-                            | NodeType::DbtSemanticModel
-                            | NodeType::Datasource
-                    ) {
-                        drop_set.insert(d);
-                    }
+    // Include intermediate nodes in the sort, even if a CTE or an unmarked
+    // view must never receive its own statement.
+    let explicit: HashSet<_> = resolved.into_iter().collect();
+    let reachable = |adj: &Neighbors| {
+        let mut found = explicit.clone();
+        let mut pending: Vec<_> = explicit.iter().cloned().collect();
+        while let Some(id) = pending.pop() {
+            for next in &adj[&id] {
+                if found.insert(next.clone()) {
+                    pending.push(next.clone());
                 }
             }
         }
+        found
+    };
+    let (down, up) = adjacency(graph);
+    let mut paths = reachable(&down);
+    if !include_dependents {
+        let to_targets = reachable(&up);
+        paths.retain(|id| to_targets.contains(id));
     }
-
-    let (topo, cycles) = topological_order(graph, Some(&drop_set));
+    let (topo, cycles) = topological_order(graph, Some(&paths));
     if !cycles.is_empty() {
         let cycle_str: Vec<String> = cycles.iter().map(|c| c.join(" -> ")).collect();
-        lines.push(format!("-- WARNING: Dependency cycles detected ({}).", cycle_str.join("; ")));
+        lines.push(format!("-- WARNING: Dependency cycles detected ({}).", comment(&cycle_str.join("; "))));
     }
 
     let suffix = if cascade && matches!(resolved_dialect, Dialect::Postgres | Dialect::Redshift | Dialect::Duckdb) {
@@ -501,6 +537,13 @@ pub fn generate_drop_script(
 
     for nid in topo.into_iter().rev() {
         if let Some(node) = node_map.get(nid.as_str()) {
+            if !explicit.contains(&nid)
+                && (!include_dependents || matches!(node.node_type,
+                    NodeType::Cte | NodeType::DbtExposure | NodeType::DbtMetric
+                    | NodeType::DbtSemanticModel | NodeType::Datasource))
+            {
+                continue;
+            }
             let kw = if node.node_type == NodeType::DbtModel {
                 let mat = node
                     .metadata
@@ -530,12 +573,17 @@ pub fn generate_drop_script(
                     NodeType::Datasource => "DATASOURCE",
                     NodeType::Table | NodeType::DbtSeed | NodeType::DbtSnapshot => "TABLE",
                     _ => {
-                        lines.push(format!("-- Skipped non-physical or unresolved object: {}", node.full_name));
+                        lines.push(format!("-- Skipped non-physical or unresolved object: {}", comment(&node.full_name)));
                         continue;
                     }
                 }
             };
-            lines.push(format!("DROP {kw} IF EXISTS {}{suffix};", node.full_name));
+            match drop_name(&node.full_name, resolved_dialect) {
+                Some(name) => lines.push(format!("DROP {kw} IF EXISTS {name}{suffix};")),
+                None => lines.push(format!(
+                    "-- Skipped identifier requiring manual review: {}", comment(&node.id)
+                )),
+            }
         }
     }
 

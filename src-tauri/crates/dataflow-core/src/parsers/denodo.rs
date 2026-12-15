@@ -33,6 +33,12 @@ const CLAUSE_STOP_WORDS: &[&str] = &[
     "trace",
 ];
 
+const EXPRESSION_KEYWORDS: &[&str] = &[
+    "case", "when", "then", "else", "end", "and", "or", "not", "is", "in", "between", "like",
+    "distinct", "cast", "over", "by", "asc", "desc", "partition", "nulls", "first", "last",
+    "rows", "range", "unbounded", "preceding", "following", "current", "row",
+];
+
 const JOIN_MODIFIERS: &[&str] = &[
     "inner", "left", "right", "full", "outer", "cross", "natural", "hash", "merge", "nested",
 ];
@@ -82,15 +88,15 @@ impl VqlToken {
         }
     }
 
-    fn is_ident(&self) -> bool {
+    pub(super) fn is_ident(&self) -> bool {
         matches!(self.kind, TokKind::Word | TokKind::Quoted)
     }
 
-    fn is_kw(&self, kw: &str) -> bool {
+    pub(super) fn is_kw(&self, kw: &str) -> bool {
         self.kind == TokKind::Word && self.value.eq_ignore_ascii_case(kw)
     }
 
-    fn is_sym(&self, sym: &str) -> bool {
+    pub(super) fn is_sym(&self, sym: &str) -> bool {
         self.kind == TokKind::Symbol && self.value == sym
     }
 }
@@ -1237,7 +1243,8 @@ impl DenodoParser {
 
             if expr_toks.len() == 1
                 && expr_toks[0].is_ident()
-                && !SQL_KEYWORDS_SKIP.contains(&expr_toks[0].lower().as_str())
+                && (expr_toks[0].kind == TokKind::Quoted
+                    || !SQL_KEYWORDS_SKIP.contains(&expr_toks[0].lower().as_str()))
             {
                 let src_col = &expr_toks[0].value;
                 let col_out = if out_name.is_empty() {
@@ -1359,11 +1366,11 @@ impl DenodoParser {
                         continue;
                     }
                     let low = tok.lower();
-                    if !SQL_KEYWORDS_SKIP.contains(&low.as_str())
-                        && !matches!(
-                            low.as_str(),
-                            "case" | "when" | "then" | "else" | "end" | "and" | "or" | "not" | "is" | "in" | "between" | "like" | "distinct" | "cast"
-                        )
+                    let is_type = (t_i > 0 && expr_toks[t_i - 1].is_kw("as"))
+                        || (t_i > 1 && expr_toks[t_i - 2].is_sym(":") && expr_toks[t_i - 1].is_sym(":"));
+                    if !is_type && (tok.kind == TokKind::Quoted
+                        || (!SQL_KEYWORDS_SKIP.contains(&low.as_str())
+                            && !EXPRESSION_KEYWORDS.contains(&low.as_str())))
                     {
                         for (sid, scol, stx) in resolve_col(self, "", &tok.value, tx) {
                             record(

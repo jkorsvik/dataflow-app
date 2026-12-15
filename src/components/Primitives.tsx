@@ -20,7 +20,47 @@ import {
 import { tokenizeSql } from "../lib/sqlHighlight";
 import type { ReviewToken } from "../lib/sqlDiff";
 import { NODE_TYPE_META } from "../lib/graphUtils";
-import type { NodeType } from "../types/graph";
+import type { GraphNode, NodeType } from "../types/graph";
+
+const metricFields = [
+  ["metric_type", "Metric type"],
+  ["agg", "Aggregation"],
+  ["input_field", "Input field"],
+  ["measure", "Measure"],
+  ["input_metric", "Input metric"],
+  ["input_metrics", "Inputs"],
+  ["numerator", "Numerator"],
+  ["denominator", "Denominator"],
+  ["base_metric", "Base metric"],
+  ["conversion_metric", "Conversion metric"],
+  ["window", "Window"],
+  ["grain_to_date", "Grain to date"],
+  ["filter", "Filter"],
+] as const;
+
+export function MetricDefinition({ node }: { node: GraphNode }) {
+  const details = metricFields.flatMap(([key, title]) => {
+    const value = node.metadata?.[key];
+    return typeof value === "string" && value.trim() ? [{ title, value }] : [];
+  });
+  const expression = node.definition === node.metadata?.input_field ? null : node.definition;
+  if (!expression && !details.length) return <p>No metric definition recorded.</p>;
+  return (
+    <div className="metric-definition">
+      {!!details.length && (
+        <dl>
+          {details.map(({ title, value }) => (
+            <div key={title}>
+              <dt>{title}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {expression && <Definition sql={expression} label="Expression" />}
+    </div>
+  );
+}
 
 export function Brand({ onHome, version }: { onHome?: () => void; version?: string }) {
   const mark = (

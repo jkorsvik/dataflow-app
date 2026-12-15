@@ -17,7 +17,9 @@ from package_hashes import expected_hash
 
 
 def run(*args: str | Path, cwd: Path | None = None) -> str:
-    return subprocess.check_output(args, cwd=cwd, text=True, timeout=90).strip()
+    return subprocess.check_output(
+        args, cwd=cwd, text=True, stderr=subprocess.PIPE, timeout=90
+    ).strip()
 
 
 def check_home(binary: Path, name: str, folder: Path) -> None:
@@ -80,31 +82,31 @@ def check(build: Path, temp: Path) -> None:
     ]:
         assert run("dpkg-deb", "-f", deb, key) == expected, f"Unexpected Debian {key}"
     expected_rpm = "data-flow " + version.replace("-rc.", "~rc.") + " " + machine
-    assert run("rpm", "-qp", "--qf", "%{NAME} %{VERSION} %{ARCH}", rpm) == expected_rpm
+    actual_rpm = run("rpm", "-qp", "--qf", "%{NAME} %{VERSION} %{ARCH}", rpm)
+    assert actual_rpm == expected_rpm, f"Unexpected RPM metadata {actual_rpm}"
+    run("rpmkeys", "--checksig", "--nosignature", rpm)
     run("dpkg-deb", "-x", deb, temp / "deb")
     (temp / "rpm").mkdir()
-    run(
-        "bash",
-        "-euo",
-        "pipefail",
-        "-c",
-        'rpm2cpio "$1" | cpio -id --no-absolute-filenames',
-        "rpm",
-        rpm,
-        cwd=temp / "rpm",
-    )
+    run("bsdtar", "-xf", rpm, "-C", temp / "rpm")
 
     built = build.read_bytes()
     for package in ("deb", "rpm"):
         folder = temp / package
         binary = folder / "usr/bin/dataflow"
-        assert os.access(binary, os.X_OK), package
+        assert binary.stat().st_mode & 0o555 == 0o555, (
+            f"{package} executable permissions"
+        )
         assert hashlib.sha256(binary.read_bytes()).hexdigest() == expected_hash(
             built, package
-        ), package
+        ), f"{package} unexpected executable digest"
         launcher = folder / "usr/share/applications/DataFlow.desktop"
-        assert "Exec=dataflow" in launcher.read_text().splitlines(), package
-        assert "not found" not in run("ldd", binary), package
+        assert launcher.stat().st_mode & 0o444 == 0o444, (
+            f"{package} launcher permissions"
+        )
+        assert "Exec=dataflow" in launcher.read_text().splitlines(), (
+            f"{package} launcher"
+        )
+        assert "not found" not in run("ldd", binary), f"{package} missing library"
     print(
         f"::notice title=Linux packages::Verified DEB and RPM {version} for {machine}, launchers, binary hashes and linked libraries."
     )
@@ -126,6 +128,7 @@ if __name__ == "__main__":
         with TemporaryDirectory() as staging:
             check(Path(sys.argv[1]), Path(staging))
     except Exception as error:
-        message = " ".join(str(error).split())[:500].replace("%", "%25")
+        detail = getattr(error, "stderr", None) or ""
+        message = " ".join(f"{error} {detail}".split())[:500].replace("%", "%25")
         print(f"::error title=Linux packages::{type(error).__name__} {message}")
         raise

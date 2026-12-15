@@ -226,6 +226,9 @@
 .step-detail { padding: 0 12px 12px; }
 .step-detail > code { font-size: 11.5px; display: block; margin-bottom: 11px; color: var(--df-text-muted); }
 .step-detail .panel-actions { margin-top: 10px; }
+.metric-definition dl { font-size: 13px; }
+.metric-definition dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+.metric-definition dl + .definition { margin-top: 12px; }
 .definition { color: var(--df-code-text); background: var(--df-code-bg); border-radius: 9px; min-width: 0; }
 .definition > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px 6px 13px; border-bottom: 1px solid #ffffff23; font-size: 12px; }
 .definition > div > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

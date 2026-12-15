@@ -169,7 +169,7 @@ describe("v2.1 lineage and DROP script generation", () => {
     });
     const drops = script.split("\n").filter((l) => l.startsWith("DROP "));
     expect(drops).toEqual([
-      "DROP MATERIALIZED VIEW IF EXISTS mart.dm_exec@kpis CASCADE;",
+      "DROP MATERIALIZED VIEW IF EXISTS mart.\"dm_exec@kpis\" CASCADE;",
       "DROP VIEW IF EXISTS stg.v_order_metrics CASCADE;",
       "DROP TABLE IF EXISTS raw.orders CASCADE;",
     ]);
@@ -538,7 +538,44 @@ it("keeps Snowflake materialized views distinct from tables and ordinary views",
       dialect: "snowflake", cascade: true, includeDependents: false,
     });
     expect(sql.split("\n").filter(line => line.startsWith("DROP "))).toEqual([
-      "DROP MATERIALIZED VIEW IF EXISTS mart.dm_exec@kpis;",
+      "DROP MATERIALIZED VIEW IF EXISTS mart.\"dm_exec@kpis\";",
     ]);
   }
+});
+
+it("keeps non-physical intermediates when ordering a DROP preview", () => {
+  const [base, cte, view] = SAMPLE_GRAPH.nodes;
+  const graph: DataFlowGraph = {
+    ...SAMPLE_GRAPH,
+    nodes: [
+      { ...base, id: "z_base", full_name: "z_base" },
+      { ...cte, id: "pass", type: "cte" },
+      { ...view, id: "a_view", type: "view", full_name: "a_view" },
+    ],
+    edges: [
+      { source: "z_base", target: "pass", kind: "dependency", column_lineage: [] },
+      { source: "pass", target: "a_view", kind: "dependency", column_lineage: [] },
+    ],
+  };
+  for (const includeDependents of [true, false]) {
+    const targets = includeDependents ? ["z_base"] : ["z_base", "a_view"];
+    const sql = computeDropScript(graph, targets, { includeDependents });
+    expect(sql.split("\n").filter((line) => line.startsWith("DROP "))).toEqual([
+      "DROP VIEW IF EXISTS a_view;",
+      "DROP TABLE IF EXISTS z_base;",
+    ]);
+  }
+});
+
+it("limits imported names to one reviewed SQL identifier and single-line comments", () => {
+  const id = "order\nhistory";
+  const node = { ...SAMPLE_GRAPH.nodes[0], id, full_name: "reports.Sales reports" };
+  const graph = { ...SAMPLE_GRAPH, nodes: [node], edges: [] };
+  const sql = computeDropScript(graph, [id], { dialect: "tsql" });
+  expect(sql).toContain("DROP TABLE IF EXISTS reports.[Sales reports];");
+  expect(sql.split("\n")).toHaveLength(3);
+  node.full_name = "invalid;";
+  const skipped = computeDropScript(graph, [id]);
+  expect(skipped).toContain("manual review");
+  expect(skipped.split("\n").every((line) => line.startsWith("-- "))).toBe(true);
 });

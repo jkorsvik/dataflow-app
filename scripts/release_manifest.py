@@ -35,6 +35,8 @@ def manifest(folder: Path, version: str) -> str:
     checksums: dict[str, str] = {}
     for artifact, files in expected.items():
         directory = folder / artifact
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(f"Invalid artifact folder: {artifact}")
         actual = {item.name for item in directory.iterdir()}
         if actual != files:
             raise ValueError(

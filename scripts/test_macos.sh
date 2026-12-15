@@ -10,7 +10,7 @@ case "$(uname -m)" in
   x86_64) arch=x64 ;;
   *) exit 2 ;;
 esac
-prefix="installers/DataFlow_${version}_$arch"
+prefix="${INSTALLERS:-installers}/DataFlow_${version}_$arch"
 work=$(mktemp -d "${TMPDIR:-/tmp}/dataflow.XXXXXX")
 mounted=false
 pid=
@@ -45,7 +45,9 @@ for copy in "$app" "$work/archive/DataFlow.app"; do
   codesign --verify --deep --strict --verbose=2 "$copy"
 done
 if [[ "${REQUIRE_SIGNING:-false}" == true ]]; then
-  codesign -dv --verbose=4 "$app" 2>&1 | grep -F 'Authority=Developer ID Application:'
+  identity="${APPLE_SIGNING_IDENTITY:?Set the expected Developer ID Application identity}"
+  [[ "$identity" == "Developer ID Application: "* ]]
+  codesign -dv --verbose=4 "$app" 2>&1 | grep -Fx "Authority=$identity"
   xcrun stapler validate "$app"
   spctl --assess --type execute --verbose "$app"
   signature='Developer ID with notarization'

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, Download, LocateFixed, X } from "lucide-react";
 import { mappingLabel, traceCsv, traceSteps, type Direction } from "../lib/lineageAnalysis";
 import type { ColumnTraceResult, DataFlowGraph } from "../types/graph";
-import { Definition } from "./Primitives";
+import { Definition, MetricDefinition } from "./Primitives";
 
 interface Props {
   graph: DataFlowGraph;
@@ -123,7 +123,9 @@ export function TracePanel({ graph, trace, onBack, onSave, onSelect, onTrace, on
                             This field participates in a join. Its value may not be copied into the result.
                           </p>
                         )}
-                        {target?.definition ? (
+                        {target?.type === "dbt_metric" ? (
+                          <MetricDefinition node={target} />
+                        ) : target?.definition ? (
                           <Definition
                             sql={target.definition}
                             label={target.label}

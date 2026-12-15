@@ -74,25 +74,12 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
     }
 
     #[cfg(feature = "fs")]
-    let owned_head: String;
-    let text = match content {
-        Some(c) => c,
-        None => {
-            #[cfg(feature = "fs")]
-            {
-                if let Some(p) = path {
-                    owned_head = crate::source_text::read_source(p).unwrap_or_default();
-                    &owned_head
-                } else {
-                    ""
-                }
-            }
-            #[cfg(not(feature = "fs"))]
-            {
-                ""
-            }
-        }
-    };
+    let file_text = path
+        .filter(|_| content.is_none())
+        .and_then(|p| crate::source_text::read_source(p).ok());
+    #[cfg(feature = "fs")]
+    let content = content.or(file_text.as_deref());
+    let text = content.unwrap_or_default();
 
     let head = if text.len() > 65_536 {
         let mut end = 65_536;

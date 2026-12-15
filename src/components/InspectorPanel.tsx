@@ -11,12 +11,13 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { Definition, ObjectIcon } from "./Primitives";
+import { Definition, MetricDefinition, ObjectIcon } from "./Primitives";
 import {
   EDGE_KIND_META,
   getNodeAccess,
   getNodeDisplayMeta,
   getNodeGroup,
+  getNodeMaterialization,
   getNodeOwner,
   getNodePackage,
   nodeSchemaKey,
@@ -101,6 +102,11 @@ export function InspectorPanel({
     ["Materialization", matMeta?.label !== NODE_TYPE_META[node.type]?.label ? matMeta?.label : ""],
   ].filter(([, value]) => value);
   const schema = nodeSchemaKey(node);
+  const isMetric = node.type === "dbt_metric";
+  const canDrop = [
+    "table", "view", "base_view", "materialized_view", "wrapper", "datasource",
+    "dbt_model", "dbt_seed", "dbt_snapshot",
+  ].includes(node.type) && getNodeMaterialization(node) !== "ephemeral";
 
   return (
     <aside className="inspector" aria-label="Object inspector">
@@ -143,7 +149,7 @@ export function InspectorPanel({
           Columns ({columns.length})
         </button>
         <button aria-pressed={tab === "sql"} onClick={() => onTabChange("sql")}>
-          SQL
+          {isMetric ? "Definition" : "SQL"}
         </button>
       </div>
       <div className="panel-scroll" key={tab}>
@@ -268,26 +274,22 @@ export function InspectorPanel({
             </>
           ))}
         {tab === "sql" &&
-          (node.definition ? (
+          (isMetric ? (
+            <MetricDefinition node={node} />
+          ) : node.definition ? (
             <Definition sql={node.definition} />
           ) : (
             <p>No definition recorded for this object.</p>
           ))}
       </div>
-      <div className="inspector-foot">
-        <button className="btn ghost" onClick={() => onToggleDrop(node.id)} aria-pressed={isDropped}>
-          {isDropped ? (
-            <>
-              <Undo2 /> Unmark DROP
-            </>
-          ) : (
-            <>
-              <Trash2 /> Mark for DROP
-            </>
-          )}
-        </button>
-        <span>Preview only</span>
-      </div>
+      {(canDrop || isDropped) && (
+        <div className="inspector-foot">
+          <button className="btn ghost" onClick={() => onToggleDrop(node.id)} aria-pressed={isDropped}>
+            {isDropped ? <><Undo2 /> Unmark DROP</> : <><Trash2 /> Mark for DROP</>}
+          </button>
+          <span>Preview only</span>
+        </div>
+      )}
     </aside>
   );
 }

@@ -37,6 +37,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Check package manifests, bundle markers and signing prerequisites
+        run: python scripts/test_release.py
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown
@@ -62,7 +64,7 @@ jobs:
           AXE_CORE: node_modules/axe-core/axe.min.js
           CHROMIUM: /usr/bin/google-chrome
         run: |
-          python -m pip install playwright==1.62.0
+          python -m pip install --require-hashes -r scripts/browser-test.txt
           python scripts/smoke.py --built
           python scripts/smoke.py --portable
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -105,6 +107,7 @@ jobs:
         working-directory: src-tauri
         run: |
           cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo clippy -p dataflow-core --locked --no-default-features -- -D warnings
           cargo test --workspace --locked
 
   windows:
@@ -206,6 +209,6 @@ jobs:
         with:
           name: DataFlow-portable
           path: dist-portable
-      - run: python -m pip install playwright==1.62.0
+      - run: python -m pip install --require-hashes -r scripts/browser-test.txt
       - name: Open the portable HTML and exported report from disk in Edge
         run: python scripts/smoke.py --portable-file

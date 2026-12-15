@@ -23,6 +23,8 @@ CI exercises a clean install and an upgrade from the published 1.1.0 build for e
 
 Manual [desktop release runs](https://github.com/jkorsvik/dataflow-app/actions/workflows/release.yml) build test artifacts and a SHA-256 manifest. They do not publish. In addition to Windows, they check Linux packages on x64 and ARM64 and macOS bundles on Intel and Apple silicon. Wait for all checks and match your file against `SHA256SUMS.txt` from the same run. Tag pushes must match the manifest versions and pass verification before creating a release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
 
+For distribution outside testing, use the [signing and verification guide](docs/signing.md) on trusted hosts. The tag workflow builds its own packages without publisher credentials.
+
 ## Open your own project
 
 Save text as UTF-8 or UTF-16 with a byte order mark. Windows SQL Server scripts saved as Unicode are supported. Desktop folder scans report skipped files and read dbt model, seed and snapshot directories within the selected project. Check the warnings if a project falls back from a damaged dbt manifest to source files. Importing Graph JSON validates links and recalculates counts and cycles.
@@ -38,6 +40,8 @@ The 13 SQL dialect choices are PostgreSQL, Snowflake, Redshift, BigQuery, DuckDB
 
 A dbt manifest can carry owners, exposures, semantic models, metrics and compiled SQL. A project or template alone may lack the evidence needed to resolve a macro or field. Inspect the coverage count and warnings under **Objects**. “Mapped” means a link has at least one column mapping. It does not guarantee that every expression was resolved.
 
+In the desktop app, open the [orders project](examples/dbt_orders) as a folder. Search for the field `weekly_sales`. Follow the 13 mappings through net sales to the `amount` and `discount` columns of `sales.orders`. The same project ships with the Windows CLI. Scans read simple metrics under models, derived and cumulative inputs, ratios, conversion references and older semantic measures. A row count such as `expr: 1` has a model dependency without an invented input field. The parser never runs Jinja or connects to a warehouse.
+
 ## Navigate and review
 
 - **Find** with `Ctrl+K`, `⌘K` or `/`. Search object and column names, SQL, descriptions, owners and tags. Select a field to trace it. Selectors such as `schema:gold` and `owner:finance` narrow the graph.
@@ -45,7 +49,7 @@ A dbt manifest can carry owners, exposures, semantic models, metrics and compile
 - **Inspect** the Matrix by schema, database or domain, or check direct links between groups in Coupling. Choose a cell or pair to see the underlying objects. A two-way relationship between groups may involve different objects.
 - **Assess impact** with `I`. The report considers the loaded graph, including visually hidden objects. CSV follows the report filters. Column traces follow recorded mappings only.
 - **Compare** snapshots by object ID, including definitions, metadata, incoming links, column mappings and column types. A changed ID can appear as an addition and a removal. Downstream impact is an object-level estimate. No row data is queried. SQL comparison is textual.
-- **Simulate DROP** by marking an object and reviewing the generated text. DataFlow never runs the statements. Dependents are opt-in. Review identifiers and ordering before use. Database-side `CASCADE` can affect objects absent from the input.
+- **Simulate DROP** by marking an object and reviewing the generated text. DataFlow never runs the statements. Dependents are opt-in. Review identifiers and ordering before use. A CTE can affect the order without receiving a statement. Names outside supported identifier forms are flagged for manual review. Database-side `CASCADE` can affect objects absent from the input.
 
 ## Privacy and sharing
 
