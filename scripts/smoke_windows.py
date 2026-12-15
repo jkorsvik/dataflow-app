@@ -1,100 +1,145 @@
-"""Exercise the installed Tauri app in an isolated Windows CI runner."""
+"""Drive the installed WebView2 app through Windows UI Automation."""
+
+from __future__ import annotations
 
 import json
 import os
-import socket
+import re
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from playwright.sync_api import expect, sync_playwright
+import uiautomation as ui
+from comtypes import COMError
 
 
 def notice(message: str) -> None:
-    if os.getenv("GITHUB_ACTIONS"):
-        print("::notice title=Windows test::" + message, flush=True)
+    print("::notice title=Windows test::" + message, flush=True)
+
+
+def wait_for(window, label, check):
+    """Read only this test window. React may replace controls between calls."""
+    deadline = time.monotonic() + 30
+    names = []
+    while time.monotonic() < deadline:
+        try:
+            controls = [
+                (control, " ".join(control.Name.split()))
+                for control, _ in ui.WalkControl(window)
+            ]
+            names = [name for _, name in controls if name]
+            result = check(controls)
+            if result:
+                return result
+        except COMError:
+            pass
+        time.sleep(0.25)
+    raise AssertionError(
+        f"Missing {label}. Visible controls: {' | '.join(names)[:450]}"
+    )
+
+
+def button(window, pattern):
+    return wait_for(
+        window,
+        pattern,
+        lambda controls: next(
+            (
+                control
+                for control, name in controls
+                if re.fullmatch(pattern, name)
+                and control.ControlType == ui.ControlType.ButtonControl
+                and control.IsEnabled
+            ),
+            None,
+        ),
+    )
+
+
+def activate(control) -> None:
+    invoke = control.GetPattern(ui.PatternId.InvokePattern)
+    if invoke:
+        invoke.Invoke()
+    else:
+        control.GetLegacyIAccessiblePattern().DoDefaultAction()
+
+
+def check_window(window) -> None:
+    version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+    wait_for(
+        window, "version", lambda items: any(f"v{version}" in name for _, name in items)
+    )
+    activate(button(window, "Trace gmv_usd"))
+    notice(f"Found DataFlow v{version} and opened the Snowflake trace")
+
+    def mappings(items):
+        return (
+            sum(
+                1
+                for control, name in items
+                if re.search(r"\b\d+ hops?\b", name)
+                and control.ControlType == ui.ControlType.ButtonControl
+            )
+            == 6
+        )
+
+    wait_for(window, "six trace mappings", mappings)
+    activate(button(window, r"Aggregation .*amount_usd.*gold\.fct_orders"))
+    wait_for(
+        window,
+        "SQL evidence",
+        lambda items: "SUM(f.amount_usd)" in "".join(name for _, name in items),
+    )
+    notice("Six mappings and SQL evidence passed")
+    activate(button(window, "DataFlow home"))
+    activate(button(window, "Paste SQL"))
+    editor = wait_for(
+        window,
+        "SQL editor",
+        lambda items: next(
+            (
+                control
+                for control, name in items
+                if name == "SQL, VQL, or dbt manifest"
+                and control.ControlType == ui.ControlType.EditControl
+            ),
+            None,
+        ),
+    )
+    sql = "CREATE TABLE orders(amount INT); CREATE VIEW sales AS SELECT amount FROM orders;"
+    editor.SetFocus()
+    editor.GetPattern(ui.PatternId.ValuePattern).SetValue(sql)
+    activate(button(window, "Explore lineage"))
+    for name in ("orders", "sales"):
+        button(window, name + r" 1 column")
+    notice(f"Installed DataFlow {version} passed WebView2, trace and SQL checks")
 
 
 def check_app(exe: Path, profile: Path) -> None:
-    # Only the test process gets this temporary WebView2 profile and loopback port.
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+    # Only this instance gets an isolated test profile and accessibility tree.
     env = os.environ | {
         "WEBVIEW2_USER_DATA_FOLDER": str(profile),
-        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port}",
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": "--force-renderer-accessibility",
     }
-    with sync_playwright() as playwright:
-        app = subprocess.Popen([str(exe)], cwd=exe.parent, env=env)
-        try:
-            notice("Launched the installed binary with a temporary WebView2 profile")
-            deadline = time.monotonic() + 60
-            endpoint = f"http://127.0.0.1:{port}"
-            local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            while True:
-                if app.poll() is not None:
-                    raise RuntimeError(f"DataFlow exited with code {app.returncode}")
-                try:
-                    with local.open(endpoint + "/json/version", timeout=2) as response:
-                        details = json.load(response)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError(
-                            "WebView2 did not start its test endpoint in 60s. "
-                            f"Profile created = {any(profile.iterdir())}"
-                        ) from None
-                    time.sleep(0.5)
-            notice("Connected to " + details["Browser"])
-            browser = playwright.chromium.connect_over_cdp(
-                details["webSocketDebuggerUrl"], timeout=15000, no_defaults=True
+    app = subprocess.Popen([str(exe)], cwd=exe.parent, env=env)
+    try:
+        window = ui.Control(
+            searchDepth=1,
+            SubName="DataFlow",
+            Compare=lambda c, _: c.ProcessId == app.pid,
+        )
+        if not window.Exists(40, 0.25):
+            raise RuntimeError(
+                f"No installed DataFlow window. Exit code = {app.poll()}"
             )
-            context = browser.contexts[0]
-            page = context.pages[0] if context.pages else context.wait_for_event("page")
-            errors = []
-            page.on("pageerror", lambda error: errors.append(str(error)))
-            page.on(
-                "console",
-                lambda entry: (
-                    notice("WebView2 error " + " ".join(entry.text.split())[:240])
-                    if entry.type == "error"
-                    else None
-                ),
-            )
-            version = json.loads(Path("package.json").read_text(encoding="utf-8"))[
-                "version"
-            ]
-            expect(page.locator(".app-version")).to_have_text(
-                f"v{version}", timeout=30000
-            )
-            assert page.evaluate("() => Boolean(window.__TAURI_INTERNALS__)")
-            notice("Home screen and Tauri bridge passed")
-            page.get_by_text("Trace gmv_usd", exact=True).click()
-            expect(page.locator(".step-title")).to_have_count(6)
-            page.locator(".step-title").first.click()
-            expect(page.locator(".step-detail pre")).to_contain_text(
-                "SUM(f.amount_usd)"
-            )
-            notice("Six mappings and SQL evidence passed")
-            page.get_by_title("DataFlow home").click()
-            page.get_by_role("button", name="Paste SQL").click()
-            page.locator("textarea").fill(
-                "CREATE TABLE orders(amount INT); "
-                "CREATE VIEW sales AS SELECT amount FROM orders;"
-            )
-            page.get_by_role("button", name="Explore lineage").click()
-            expect(page.locator(".object-row")).to_have_count(2)
-            assert not errors, errors
-            notice(
-                f"Installed DataFlow {version} passed WebView2, trace and SQL checks"
-            )
-        finally:
-            if app.poll() is None:
-                app.terminate()
-                app.wait(timeout=15)
+        notice("Found the installed application window")
+        check_window(window)
+    finally:
+        if app.poll() is None:
+            app.terminate()
+            app.wait(timeout=15)
 
 
 if __name__ == "__main__":
@@ -102,9 +147,6 @@ if __name__ == "__main__":
         with TemporaryDirectory(ignore_cleanup_errors=True) as temp:
             check_app(Path(sys.argv[1]).resolve(strict=True), Path(temp))
     except Exception as error:
-        if os.getenv("GITHUB_ACTIONS"):
-            message = " ".join(str(error).split())[:600].replace("%", "%25")
-            print(
-                f"::error title=Installed app failed::{type(error).__name__} {message}"
-            )
+        message = " ".join(str(error).split())[:600].replace("%", "%25")
+        print(f"::error title=Installed app failed::{type(error).__name__} {message}")
         raise

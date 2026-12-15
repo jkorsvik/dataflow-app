@@ -19,7 +19,7 @@ The home screen displays the app version. For this candidate it should read **v1
 
 If you have a previous build, export important work as Graph JSON and test on a separate Windows profile or VM. The package retains the existing application identifier and can replace a previous installation. Uninstall this candidate before moving to the final release. To test without installing anything, open **DataFlow.html** from **DataFlow-portable**.
 
-CI installs the EXE and MSI on separate Windows runners. Each check launches the installed app in WebView2, traces a field and parses pasted SQL. Edge opens the portable HTML and an exported report directly from disk with the browser context offline. Check that all jobs pass before using the installers. Linux CI runs the browser and offline checks. Manual release runs build artifacts only. Tag pushes must match the manifest versions and pass verification before creating a new release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
+CI installs the EXE and MSI on separate Windows runners. Each check uses Windows UI Automation to launch the installed app, trace a field in WebView2 and parse pasted SQL. Edge opens the portable HTML and an exported report directly from disk with the browser context offline. Check that all jobs pass before using the installers. Linux CI runs the browser and offline checks. Manual release runs build artifacts only. Tag pushes must match the manifest versions and pass verification before creating a new release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
 
 ## Open your own project
 
