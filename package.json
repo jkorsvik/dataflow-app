@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "build:wasm": "cargo build --locked --manifest-path src-tauri/crates/dataflow-wasm/Cargo.toml --target wasm32-unknown-unknown --profile wasm-release && bun -e \"import { mkdirSync, copyFileSync } from 'node:fs'; mkdirSync('public', { recursive: true }); copyFileSync('src-tauri/target/wasm32-unknown-unknown/wasm-release/dataflow_wasm.wasm', 'public/dataflow_wasm.wasm');\"",
+    "build:wasm": "bun scripts/build-wasm.ts",
     "build:viewer": "vite build --config vite.config.viewer.ts && bun scripts/check-viewer.ts",
     "build:portable": "vite build --mode portable --config vite.config.viewer.ts && bun scripts/check-viewer.ts --portable",
     "preview": "vite preview",

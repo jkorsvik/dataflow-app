@@ -19,7 +19,7 @@ The home screen displays the app version. For this candidate it should read **v1
 
 If you have a previous build, export important work as Graph JSON and test on a separate Windows profile or VM. The package retains the existing application identifier and can replace a previous installation. Uninstall this candidate before moving to the final release. To test without installing anything, open **DataFlow.html** from **DataFlow-portable**.
 
-CI tests the Rust parser, installs the setup EXE on Windows, exercises the installed WebView2 trace and SQL input, and checks that the MSI contains the executable. The MSI check uses administrative extraction. Linux CI runs the browser and offline checks. Manual release runs build artifacts only. Tag pushes must match the manifest versions and pass verification before creating a new release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
+CI installs the EXE and MSI on separate Windows runners. Each check launches the installed app in WebView2, traces a field and parses pasted SQL. Edge opens the portable HTML and an exported report directly from disk with the browser context offline. Check that all jobs pass before using the installers. Linux CI runs the browser and offline checks. Manual release runs build artifacts only. Tag pushes must match the manifest versions and pass verification before creating a new release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
 
 ## Open your own project
 
@@ -75,7 +75,7 @@ The viewer embeds its fonts and license notices. The build checks template marke
 
 After `bun run build:wasm`, run `bun run build:portable` to produce `dist-portable/DataFlow.html`. It embeds the viewer from `src-tauri/templates/viewer.html`. Refresh that template first when editing the viewer. The browser build served by Vite loads the parser and export template as separate assets.
 
-With Python Playwright and Chromium available, run `python scripts/smoke.py --portable` without starting a server. It loads the file contents with networking disabled, exercises SQL and JSON input, exports a report and reopens it in a fresh browser context.
+With Python Playwright and Chromium available, run `python scripts/smoke.py --portable` without starting a server. It loads the file contents with networking disabled, exercises SQL and JSON input, exports a report and reopens it in a fresh browser context. Use `--portable-file` to also check direct file access on a browser that allows local files. Set `BROWSER_CHANNEL=msedge` for Microsoft Edge.
 
 The header, browser tab and desktop icons share `src/brand.svg`. To refresh the desktop assets, run `bun run tauri icon src/brand.svg -o dist-icons` and copy the corresponding desktop files into `src-tauri/icons`. The CLI also generates mobile assets.
 

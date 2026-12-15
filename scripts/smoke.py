@@ -15,6 +15,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -119,9 +120,12 @@ def offline(browser, document, errors, *, portable=False):
             else None
         ),
     )
-    viewer.route("**/*", lambda route: route.abort())
+    viewer.route(re.compile(r"^https?://"), lambda route: route.abort())
     viewer.context.set_offline(True)
-    viewer.set_content(document.decode("utf-8"))
+    if isinstance(document, Path):
+        viewer.goto(document.resolve().as_uri())
+    else:
+        viewer.set_content(document.decode("utf-8"))
     expect(viewer.locator(".brand-mark")).to_be_visible()
     assert viewer.locator(".brand-mark").evaluate(
         "img => img.decode().then(() => img.naturalWidth > 0)"
@@ -507,9 +511,11 @@ def check_exports(page, browser, errors, graph):
     viewer.close()
 
 
-def check_portable(browser, errors):
-    app = Path("dist-portable/DataFlow.html").read_bytes()
-    page = offline(browser, app, errors, portable=True)
+def check_portable(browser, errors, *, from_file=False):
+    app = Path("dist-portable/DataFlow.html")
+    page = offline(
+        browser, app if from_file else app.read_bytes(), errors, portable=True
+    )
     page.get_by_text(SNOW, exact=True).click()
     expect(page.locator(".object-row")).to_have_count(19)
     graph = json.loads(export(page, "Graph JSON"))
@@ -527,6 +533,14 @@ def check_portable(browser, errors):
     choose(page, "dest")
     report = export(page, "Standalone HTML", structure=False)
     assert [edge["source"] for edge in payload(report)["graph"]["edges"]] == ["src"]
+    if from_file:
+        with tempfile.TemporaryDirectory(prefix="DataFlow Å ") as directory:
+            path = Path(directory) / "Sales review.html"
+            path.write_bytes(report)
+            viewer = offline(browser, path, errors)
+            expect(viewer.locator(".object-row")).to_have_count(2)
+            choose(viewer, "dest")
+            viewer.close()
     page.close()
     print(
         "Passed portable app, SQL import, parsing, snapshots and report generation offline"
@@ -535,12 +549,16 @@ def check_portable(browser, errors):
 
 def check() -> None:
     with sync_playwright() as playwright:
+        channel = os.getenv("BROWSER_CHANNEL")
         browser = playwright.chromium.launch(
-            executable_path=os.getenv("CHROMIUM") or shutil.which("chromium")
+            channel=channel,
+            executable_path=None
+            if channel
+            else os.getenv("CHROMIUM") or shutil.which("chromium"),
         )
         errors = []
-        if sys.argv[1:] == ["--portable"]:
-            check_portable(browser, errors)
+        if sys.argv[1:] in (["--portable"], ["--portable-file"]):
+            check_portable(browser, errors, from_file=sys.argv[1] == "--portable-file")
             assert not errors, errors
             browser.close()
             return
@@ -614,8 +632,16 @@ def check_built() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--built"]:
-        sys.argv.pop(1)
-        check_built()
-    else:
-        check()
+    try:
+        if sys.argv[1:2] == ["--built"]:
+            sys.argv.pop(1)
+            check_built()
+        else:
+            check()
+    except Exception as error:
+        if os.getenv("GITHUB_ACTIONS"):
+            message = " ".join(str(error).split())[:600].replace("%", "%25")
+            print(
+                f"::error title=Browser check failed::{type(error).__name__} {message}"
+            )
+        raise
