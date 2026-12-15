@@ -38,6 +38,65 @@ fn json_tags(val: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn json_nested_str(val: &Value, key: &str, cfg_key: &str) -> String {
+    let direct = json_str(val, key);
+    if !direct.is_empty() {
+        return direct;
+    }
+    val.get("config")
+        .map(|c| json_str(c, cfg_key))
+        .unwrap_or_default()
+}
+
+fn extract_owner_value(owner_val: Option<&Value>) -> String {
+    let Some(ov) = owner_val else {
+        return String::new();
+    };
+    if let Some(s) = ov.as_str() {
+        return s.trim().to_string();
+    }
+    if let Some(obj) = ov.as_object() {
+        for k in ["name", "email", "team"] {
+            if let Some(s) = obj.get(k).and_then(|v| v.as_str()) {
+                let t = s.trim();
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn insert_manifest_governance_meta(item: &Value, node: &mut Node) {
+    let pkg = json_str(item, "package_name");
+    if !pkg.is_empty() {
+        node.metadata.insert("package".to_string(), Value::String(pkg));
+    }
+    let grp = json_nested_str(item, "group", "group");
+    if !grp.is_empty() {
+        node.metadata.insert("group".to_string(), Value::String(grp));
+    }
+    let acc = json_nested_str(item, "access", "access").to_lowercase();
+    if !acc.is_empty() {
+        node.metadata.insert("access".to_string(), Value::String(acc));
+    }
+    let owner = [
+        item.get("meta").and_then(|m| m.get("owner")),
+        item.get("config")
+            .and_then(|c| c.get("meta"))
+            .and_then(|m| m.get("owner")),
+        item.get("owner"),
+    ]
+    .into_iter()
+    .map(extract_owner_value)
+    .find(|s| !s.is_empty())
+    .unwrap_or_default();
+    if !owner.is_empty() {
+        node.metadata.insert("owner".to_string(), Value::String(owner));
+    }
+}
+
 fn extract_json_columns(val: &Value) -> Vec<ColumnInfo> {
     let mut cols = Vec::new();
     let Some(obj) = val.get("columns").and_then(|c| c.as_object()) else {
@@ -455,6 +514,7 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
             }
             node.metadata
                 .insert("layer".to_string(), Value::String("source".to_string()));
+            insert_manifest_governance_meta(s, &mut node);
             if !source_name.is_empty() && !name.is_empty() {
                 known_id_by_src.insert((source_name.to_lowercase(), name.to_lowercase()), uid.clone());
             }
@@ -531,6 +591,7 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
             );
             node.metadata
                 .insert("layer".to_string(), Value::String(layer.to_string()));
+            insert_manifest_governance_meta(n, &mut node);
             let code = ["compiled_code", "compiled_sql", "raw_code", "raw_sql"]
                 .iter()
                 .map(|k| json_str(n, k))
@@ -577,6 +638,7 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                 let layer = classify_dbt_layer(node.node_type, &node.label, "", "", &node.tags, "");
                 node.metadata
                     .insert("layer".to_string(), Value::String(layer.to_string()));
+                insert_manifest_governance_meta(item, &mut node);
                 let deps: Vec<String> = item
                     .get("depends_on")
                     .and_then(|d| d.get("nodes"))

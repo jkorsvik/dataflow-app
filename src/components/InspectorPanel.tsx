@@ -6,15 +6,25 @@ import {
   Columns3,
   Copy,
   Crosshair,
+  Flame,
   GitMerge,
   KeyRound,
   Link2,
+  PlusCircle,
   RotateCcw,
   Search,
   Trash2,
   X,
 } from "lucide-react";
-import { getNodeDisplayMeta, TRANSFORM_COLORS } from "../lib/graphUtils";
+import {
+  getNodeAccess,
+  getNodeDisplayMeta,
+  getNodeGroup,
+  getNodeOwner,
+  getNodePackage,
+  nodeSchemaKey,
+  TRANSFORM_COLORS,
+} from "../lib/graphUtils";
 import { tokenizeSql, type SqlTokenKind } from "../lib/sqlHighlight";
 import type { ColumnTraceResult, DataFlowGraph, GraphNode } from "../types/graph";
 
@@ -23,6 +33,10 @@ interface InspectorPanelProps {
   node: GraphNode | null;
   isDropped: boolean;
   isFocused: boolean;
+  blastRadius?: number;
+  isBoundary?: boolean;
+  onIncludeSchema?: (schemaKey: string) => void;
+  onSelectTag?: (tag: string) => void;
   columnTrace: ColumnTraceResult | null;
   onSelectNode: (nodeId: string) => void;
   onFocusNode: (nodeId: string) => void;
@@ -48,6 +62,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   node,
   isDropped,
   isFocused,
+  blastRadius,
+  isBoundary = false,
+  onIncludeSchema,
+  onSelectTag,
   columnTrace,
   onSelectNode,
   onFocusNode,
@@ -102,6 +120,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const { classMeta, matMeta } = getNodeDisplayMeta(node);
   const colsCount = node.columns?.length ?? 0;
+  const owner = getNodeOwner(node);
+  const group = getNodeGroup(node);
+  const pkg = getNodePackage(node);
+  const access = getNodeAccess(node);
+  const schemaKey = nodeSchemaKey(node) || node.schema || node.database;
 
   return (
     <aside className="w-86 shrink-0 h-full border-l border-[var(--df-border)] bg-[var(--df-surface)] flex flex-col overflow-hidden">
@@ -122,6 +145,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   style={{ color: matMeta.accent }}
                 >
                   {matMeta.short}
+                </span>
+              )}
+              {isBoundary && (
+                <span className="text-[10px] font-bold font-mono uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/35">
+                  STUB
                 </span>
               )}
               {node.database && (
@@ -185,6 +213,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
         </div>
 
+        {isBoundary && onIncludeSchema && schemaKey && (
+          <button
+            type="button"
+            onClick={() => onIncludeSchema(schemaKey)}
+            className="w-full h-7 px-2.5 inline-flex items-center justify-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/15 text-amber-500 text-xs font-semibold transition-colors"
+          >
+            <PlusCircle className="w-3.5 h-3.5" />
+            <span>Include Schema ({schemaKey})</span>
+          </button>
+        )}
+
         {/* 3 Tabs */}
         <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[var(--df-surface-2)]">
           {(["overview", "columns", "sql"] as InspectorTab[]).map((t) => (
@@ -213,6 +252,62 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <span>Tip: Shift+Click any other node on the canvas to trace all directed paths.</span>
             </div>
 
+            {(blastRadius !== undefined || owner || group || pkg || access) && (
+              <div className="rounded-xl border border-[var(--df-border)] bg-[var(--df-surface-2)] p-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                {blastRadius !== undefined && (
+                  <div className="col-span-2 flex items-center justify-between pb-1 border-b border-[var(--df-border)]">
+                    <span className="flex items-center gap-1.5 text-[var(--df-text-subtle)] font-semibold uppercase tracking-wider text-[10px]">
+                      <Flame className="w-3 h-3 text-amber-500" />
+                      Blast Radius
+                    </span>
+                    <span className="font-mono font-bold text-[var(--df-text)]">
+                      {blastRadius} downstream
+                    </span>
+                  </div>
+                )}
+                {owner && (
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                      Owner
+                    </div>
+                    <div className="font-medium text-[var(--df-text)] truncate" title={owner}>
+                      {owner}
+                    </div>
+                  </div>
+                )}
+                {group && (
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                      Group
+                    </div>
+                    <div className="font-medium text-[var(--df-text)] truncate" title={group}>
+                      {group}
+                    </div>
+                  </div>
+                )}
+                {pkg && (
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                      Package
+                    </div>
+                    <div className="font-mono text-[var(--df-text)] truncate" title={pkg}>
+                      {pkg}
+                    </div>
+                  </div>
+                )}
+                {access && (
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                      Access
+                    </div>
+                    <div className="font-mono capitalize text-[var(--df-text)] truncate">
+                      {access}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {(node.description || node.folder || node.tags.length > 0) && (
               <div className="space-y-1.5 text-xs">
                 {node.description && (
@@ -225,14 +320,26 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 )}
                 {node.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-0.5">
-                    {node.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="px-2 py-0.5 rounded-full bg-[var(--df-surface-2)] border border-[var(--df-border)] text-[10px] font-medium text-[var(--df-text-muted)]"
-                      >
-                        #{tag}
-                      </span>
-                    ))}
+                    {node.tags.map((tag) =>
+                      onSelectTag ? (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => onSelectTag(tag)}
+                          title={`Filter by tag #${tag}`}
+                          className="px-2 py-0.5 rounded-full bg-[var(--df-surface-2)] border border-[var(--df-border)] hover:border-[var(--df-accent)] text-[10px] font-medium text-[var(--df-text-muted)] hover:text-[var(--df-accent)]"
+                        >
+                          #{tag}
+                        </button>
+                      ) : (
+                        <span
+                          key={tag}
+                          className="px-2 py-0.5 rounded-full bg-[var(--df-surface-2)] border border-[var(--df-border)] text-[10px] font-medium text-[var(--df-text-muted)]"
+                        >
+                          #{tag}
+                        </span>
+                      ),
+                    )}
                   </div>
                 )}
               </div>

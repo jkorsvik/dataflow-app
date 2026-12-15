@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
+import { ArchitectureMatrixView } from "./components/ArchitectureMatrixView";
 import { DropScriptModal } from "./components/DropScriptModal";
+import { FilterRibbon } from "./components/FilterRibbon";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LineageCanvas } from "./components/LineageCanvas";
 import { PasteSqlModal } from "./components/PasteSqlModal";
+import { SchemaCouplingView } from "./components/SchemaCouplingView";
 import { SearchPalette } from "./components/SearchPalette";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
@@ -11,6 +14,7 @@ import { WelcomeView } from "./components/WelcomeView";
 import type { LayoutResult } from "./canvas/layout";
 import type { CanvasVisualState } from "./canvas/renderer";
 import { exportLayoutToSvg, renderLayoutToPngBlob } from "./canvas/svgExport";
+import type { CouplingAxis, MatrixRowAxis } from "./lib/architectureMetrics";
 import {
   exportHtml,
   exportMermaid,
@@ -27,23 +31,32 @@ import {
 } from "./lib/backend";
 import {
   applyEditsToGraph,
+  computeBlastRadiusMap,
   computeDropScript,
   computeHiddenNeighborCounts,
   filterAndFocusGraph,
   getAdaptiveGraphDefaults,
+  getNodeFolderAtDepth,
+  getNodeGroup,
   nodeClusterKey,
+  OBJECT_CLASS_META,
+  pathsBetween,
   renderMermaid,
 } from "./lib/graphUtils";
+import { getSavedViewPresets, type ViewPreset } from "./lib/presets";
 import type {
   ColumnTraceResult,
   DataFlowGraph,
   Dialect,
+  DrillScopeItem,
   EditState,
   FilterState,
   FocusDepth,
+  FolderDepth,
   GroupByMode,
   PathsBetweenResult,
   SampleDataset,
+  ViewMode,
 } from "./types/graph";
 
 const EMPTY_EDITS: EditState = {
@@ -59,13 +72,30 @@ const DEFAULT_FILTERS: FilterState = {
   highlightCycles: false,
   types: [],
   classes: [],
+  excludedClasses: [],
   materializations: [],
+  databases: [],
+  excludedDatabases: [],
+  schemas: [],
+  excludedSchemas: [],
+  folders: [],
+  excludedFolders: [],
+  tags: [],
+  excludedTags: [],
+  owners: [],
+  packages: [],
+  accesses: [],
+  selectorQuery: "",
   database: "",
   folder: "",
   mainDb: "",
   layout: "LR",
   groupBy: "none",
   groupBySchema: false,
+  folderDepth: 0,
+  edgeMode: "strict",
+  colorLens: "layer",
+  semanticZoom: false,
   showColumnEdges: false,
   zenMode: false,
 };
@@ -80,6 +110,8 @@ export function App() {
   } | null>(null);
   const [selectedDialect, setSelectedDialect] = useState<Dialect>("auto");
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [viewMode, setViewMode] = useState<ViewMode>("graph");
+  const [drillScope, setDrillScope] = useState<DrillScopeItem[]>([]);
   const [focusIds, setFocusIds] = useState<string[]>([]);
   const [focusDepth, setFocusDepth] = useState<FocusDepth>({ upDepth: 2, downDepth: 2 });
   const [frontierExtraIds, setFrontierExtraIds] = useState<Set<string>>(new Set());
@@ -135,6 +167,8 @@ export function App() {
         groupBy: adaptive.groupBy,
         groupBySchema: adaptive.groupBy === "schema",
       });
+      setViewMode("graph");
+      setDrillScope([]);
       setEdits(EMPTY_EDITS);
       setUndoStack([]);
       setFocusIds([]);
@@ -159,27 +193,63 @@ export function App() {
 
   const activeGroupBy: GroupByMode =
     filters.groupBy ?? (filters.groupBySchema ? "schema" : "none");
+  const folderDepth: FolderDepth = filters.folderDepth ?? 0;
+  const colorLens = filters.colorLens ?? "layer";
+  const edgeMode = filters.edgeMode ?? "strict";
+
+  const blastRadiusMap = useMemo(
+    () => (effectiveGraph ? computeBlastRadiusMap(effectiveGraph) : new Map<string, number>()),
+    [effectiveGraph],
+  );
+
+  const maxBlastRadius = useMemo(() => {
+    let m = 1;
+    for (const v of blastRadiusMap.values()) {
+      if (v > m) m = v;
+    }
+    return m;
+  }, [blastRadiusMap]);
+
+  const presets = useMemo(
+    () => (effectiveGraph ? getSavedViewPresets(effectiveGraph) : []),
+    [effectiveGraph],
+  );
 
   const { nodes: filteredBaseNodes } = useMemo(() => {
     if (!effectiveGraph) return { nodes: [], edges: [] };
-    return filterAndFocusGraph(effectiveGraph, filters, [], null);
-  }, [effectiveGraph, filters]);
+    return filterAndFocusGraph(effectiveGraph, filters, [], null, undefined, drillScope);
+  }, [effectiveGraph, filters, drillScope]);
 
   const allowedNodeIds = useMemo(
     () => new Set(filteredBaseNodes.map((n) => n.id)),
     [filteredBaseNodes],
   );
 
-  const { nodes: visibleNodes, edges: visibleEdges } = useMemo(() => {
-    if (!effectiveGraph) return { nodes: [], edges: [] };
+  const {
+    nodes: visibleNodes,
+    edges: visibleEdges,
+    boundaryIds,
+    bridgedEdgeCount,
+    selectorResult,
+  } = useMemo(() => {
+    if (!effectiveGraph) {
+      return {
+        nodes: [],
+        edges: [],
+        boundaryIds: new Set<string>(),
+        bridgedEdgeCount: 0,
+        selectorResult: undefined,
+      };
+    }
     return filterAndFocusGraph(
       effectiveGraph,
       filters,
       focusIds,
       focusDepth,
       frontierExtraIds,
+      drillScope,
     );
-  }, [effectiveGraph, filters, focusIds, focusDepth, frontierExtraIds]);
+  }, [effectiveGraph, filters, focusIds, focusDepth, frontierExtraIds, drillScope]);
 
   const hiddenNeighbors = useMemo(() => {
     if (!effectiveGraph || focusIds.length === 0) return undefined;
@@ -191,11 +261,40 @@ export function App() {
     if (activeGroupBy === "none") return [];
     const s = new Set<string>();
     for (const n of visibleNodes) {
-      const ck = nodeClusterKey(n, activeGroupBy);
+      const ck = nodeClusterKey(n, activeGroupBy, folderDepth);
       if (ck) s.add(ck);
     }
     return [...s];
-  }, [visibleNodes, activeGroupBy]);
+  }, [visibleNodes, activeGroupBy, folderDepth]);
+
+  const hasActiveFilters = useMemo(
+    () =>
+      drillScope.length > 0 ||
+      focusIds.length > 0 ||
+      Boolean(filters.selectorQuery?.trim()) ||
+      edgeMode !== "strict" ||
+      colorLens !== "layer" ||
+      filters.hideOrphans ||
+      filters.highlightCycles ||
+      filters.types.length > 0 ||
+      (filters.classes?.length ?? 0) > 0 ||
+      (filters.excludedClasses?.length ?? 0) > 0 ||
+      (filters.materializations?.length ?? 0) > 0 ||
+      (filters.databases?.length ?? 0) > 0 ||
+      (filters.excludedDatabases?.length ?? 0) > 0 ||
+      (filters.schemas?.length ?? 0) > 0 ||
+      (filters.excludedSchemas?.length ?? 0) > 0 ||
+      (filters.folders?.length ?? 0) > 0 ||
+      (filters.excludedFolders?.length ?? 0) > 0 ||
+      (filters.tags?.length ?? 0) > 0 ||
+      (filters.excludedTags?.length ?? 0) > 0 ||
+      (filters.owners?.length ?? 0) > 0 ||
+      (filters.packages?.length ?? 0) > 0 ||
+      (filters.accesses?.length ?? 0) > 0 ||
+      Boolean(filters.database) ||
+      Boolean(filters.folder),
+    [drillScope.length, focusIds.length, filters, edgeMode, colorLens],
+  );
 
   const focusLabels = useMemo(() => {
     if (!effectiveGraph || focusIds.length === 0) return [];
@@ -219,7 +318,8 @@ export function App() {
   }, [effectiveGraph]);
 
   const collapseLargeGraphIfNeeded = useCallback(
-    (mode: GroupByMode, currentFocusLen: number) => {
+    (mode: GroupByMode, currentFocusLen: number, depthOverride?: FolderDepth) => {
+      const effectiveDepth = depthOverride ?? folderDepth;
       if (
         mode !== "none" &&
         (effectiveGraph?.nodes.length ?? 0) > 60 &&
@@ -227,7 +327,7 @@ export function App() {
       ) {
         const nextCollapsed = new Set<string>();
         for (const n of effectiveGraph?.nodes ?? []) {
-          const ck = nodeClusterKey(n, mode);
+          const ck = nodeClusterKey(n, mode, effectiveDepth);
           if (ck) nextCollapsed.add(ck);
         }
         setCollapsedSchemas(nextCollapsed);
@@ -236,7 +336,7 @@ export function App() {
       }
       setFitSeq((s) => s + 1);
     },
-    [effectiveGraph],
+    [effectiveGraph, folderDepth],
   );
 
   const handleGroupByChange = useCallback(
@@ -247,16 +347,317 @@ export function App() {
     [focusIds.length, collapseLargeGraphIfNeeded],
   );
 
+  const handleFolderDepthChange = useCallback(
+    (nextDepth: FolderDepth) => {
+      setFilters((f) => ({ ...f, folderDepth: nextDepth }));
+      if (activeGroupBy === "folder") {
+        collapseLargeGraphIfNeeded("folder", focusIds.length, nextDepth);
+      } else {
+        setFitSeq((s) => s + 1);
+      }
+    },
+    [activeGroupBy, focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
   const handleFiltersChange = useCallback(
     (next: FilterState) => {
       const prevMode = filters.groupBy ?? (filters.groupBySchema ? "schema" : "none");
       const nextMode = next.groupBy ?? (next.groupBySchema ? "schema" : "none");
+      const prevDepth = filters.folderDepth ?? 0;
+      const nextDepth = next.folderDepth ?? 0;
       setFilters(next);
-      if (nextMode !== prevMode) {
-        collapseLargeGraphIfNeeded(nextMode, focusIds.length);
+      if (nextMode !== prevMode || (nextMode === "folder" && nextDepth !== prevDepth)) {
+        collapseLargeGraphIfNeeded(nextMode, focusIds.length, nextDepth);
       }
     },
     [filters, focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
+  const handleResetAllFilters = useCallback(() => {
+    if (!effectiveGraph) return;
+    const adaptive = getAdaptiveGraphDefaults(effectiveGraph);
+    setFilters({
+      ...DEFAULT_FILTERS,
+      showCtes: adaptive.showCtes,
+      groupBy: adaptive.groupBy,
+      groupBySchema: adaptive.groupBy === "schema",
+      layout: filters.layout,
+      zenMode: filters.zenMode,
+    });
+    setDrillScope([]);
+    setFocusIds([]);
+    setFrontierExtraIds(new Set());
+    setCollapsedSchemas(adaptive.collapsedGroups);
+    setFitSeq((s) => s + 1);
+  }, [effectiveGraph, filters.layout, filters.zenMode]);
+
+  const handleDrillIntoCluster = useCallback(
+    (groupName: string) => {
+      if (activeGroupBy === "none") return;
+      let nextItem: DrillScopeItem;
+      if (activeGroupBy === "database") {
+        nextItem = { kind: "database", value: groupName };
+      } else if (activeGroupBy === "schema") {
+        nextItem = { kind: "schema", value: groupName };
+      } else if (activeGroupBy === "folder") {
+        nextItem = { kind: "folder", value: groupName };
+      } else {
+        const classKey =
+          Object.entries(OBJECT_CLASS_META).find(([, m]) => m.label === groupName)?.[0] ??
+          groupName.toLowerCase();
+        nextItem = { kind: "layer", value: classKey };
+      }
+      setDrillScope((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.kind === nextItem.kind && last.value === nextItem.value) return prev;
+        return [...prev, nextItem];
+      });
+      setCollapsedSchemas(new Set());
+      setFitSeq((s) => s + 1);
+    },
+    [activeGroupBy],
+  );
+
+  const handleDrillScopePop = useCallback(
+    (toIndex: number) => {
+      if (toIndex < 0) {
+        setDrillScope([]);
+        collapseLargeGraphIfNeeded(activeGroupBy, focusIds.length);
+      } else {
+        setDrillScope((prev) => prev.slice(0, toIndex + 1));
+        setCollapsedSchemas(new Set());
+        setFitSeq((s) => s + 1);
+      }
+    },
+    [activeGroupBy, focusIds.length, collapseLargeGraphIfNeeded],
+  );
+
+  const handleApplyPreset = useCallback(
+    (preset: ViewPreset) => {
+      if (!effectiveGraph) return;
+      setFilters((f) => ({ ...f, ...preset.patch }));
+      const nextDepth = (preset.patch.folderDepth ?? filters.folderDepth ?? 0) as FolderDepth;
+      const nextGroup = (preset.patch.groupBy ?? activeGroupBy) as GroupByMode;
+      if (
+        preset.clearFocus ||
+        preset.id === "reset_default" ||
+        preset.id === "bridged_e2e" ||
+        preset.id === "macro_schemas" ||
+        preset.id === "layer_flow"
+      ) {
+        setDrillScope([]);
+      }
+      if (preset.clearFocus) {
+        setFocusIds([]);
+        setFrontierExtraIds(new Set());
+      }
+      setViewMode(preset.viewMode);
+      if (preset.collapseAll && nextGroup !== "none") {
+        const nextCollapsed = new Set<string>();
+        for (const n of effectiveGraph.nodes) {
+          const ck = nodeClusterKey(n, nextGroup, nextDepth);
+          if (ck) nextCollapsed.add(ck);
+        }
+        setCollapsedSchemas(nextCollapsed);
+      } else {
+        setCollapsedSchemas(new Set());
+      }
+      setFitSeq((s) => s + 1);
+      notify(`Applied view: ${preset.label}`);
+    },
+    [effectiveGraph, filters.folderDepth, activeGroupBy, notify],
+  );
+
+  const handleOpenCellInGraph = useCallback(
+    (rowAxis: MatrixRowAxis, row: string, layer: string) => {
+      if (!effectiveGraph) return;
+      const adaptive = getAdaptiveGraphDefaults(effectiveGraph);
+      let patch: Partial<FilterState>;
+      if (rowAxis === "database") {
+        patch = {
+          databases: [row],
+          classes: [layer],
+          groupBy: "schema",
+          groupBySchema: true,
+        };
+      } else if (rowAxis === "schema") {
+        patch = {
+          schemas: [row],
+          classes: [layer],
+          groupBy: "none",
+          groupBySchema: false,
+        };
+      } else {
+        const hasGroup = effectiveGraph.nodes.some((n) => getNodeGroup(n) === row);
+        const hasFolder = effectiveGraph.nodes.some((n) => getNodeFolderAtDepth(n, 1) === row);
+        if (hasGroup) {
+          const quoted = /[\s]/.test(row) ? `group:"${row}"` : `group:${row}`;
+          patch = {
+            selectorQuery: quoted,
+            classes: [layer],
+            groupBy: "schema",
+            groupBySchema: true,
+          };
+        } else if (hasFolder) {
+          patch = {
+            folders: [row],
+            classes: [layer],
+            groupBy: "folder",
+            folderDepth: 1,
+            groupBySchema: false,
+          };
+        } else {
+          patch = {
+            schemas: [row],
+            classes: [layer],
+            groupBy: "schema",
+            groupBySchema: true,
+          };
+        }
+      }
+      setFilters((f) => ({
+        ...DEFAULT_FILTERS,
+        showCtes: adaptive.showCtes,
+        layout: f.layout,
+        zenMode: f.zenMode,
+        ...patch,
+      }));
+      setDrillScope([]);
+      setFocusIds([]);
+      setFrontierExtraIds(new Set());
+      setCollapsedSchemas(new Set());
+      setViewMode("graph");
+      setFitSeq((s) => s + 1);
+    },
+    [effectiveGraph],
+  );
+
+  const handleOpenBucketPairInGraph = useCallback(
+    (axis: CouplingAxis, sourceBucket: string, targetBucket: string) => {
+      const buckets = sourceBucket === targetBucket ? [sourceBucket] : [sourceBucket, targetBucket];
+      const adaptive = effectiveGraph ? getAdaptiveGraphDefaults(effectiveGraph) : null;
+      setFilters((f) => ({
+        ...DEFAULT_FILTERS,
+        showCtes: adaptive ? adaptive.showCtes : f.showCtes,
+        layout: f.layout,
+        zenMode: f.zenMode,
+        ...(axis === "schema"
+          ? {
+              schemas: buckets,
+              groupBy: "schema" as GroupByMode,
+              groupBySchema: true,
+              colorLens: "schema" as const,
+            }
+          : axis === "database"
+            ? {
+                databases: buckets,
+                groupBy: "database" as GroupByMode,
+                groupBySchema: false,
+                colorLens: "database" as const,
+              }
+            : {
+                classes: buckets,
+                groupBy: "layer" as GroupByMode,
+                groupBySchema: false,
+                colorLens: "layer" as const,
+              }),
+      }));
+      setDrillScope([]);
+      setFocusIds([]);
+      setFrontierExtraIds(new Set());
+      setCollapsedSchemas(new Set());
+      setViewMode("graph");
+      setFitSeq((s) => s + 1);
+    },
+    [effectiveGraph],
+  );
+
+  const handleInspectViolation = useCallback(
+    (sourceId: string, targetId: string) => {
+      if (!effectiveGraph) return;
+      setViewMode("graph");
+      const visibleSet = new Set(visibleNodes.map((n) => n.id));
+      let clusterGroup = activeGroupBy;
+      let clusterDepth = folderDepth;
+      if (!visibleSet.has(sourceId) || !visibleSet.has(targetId)) {
+        const adaptive = getAdaptiveGraphDefaults(effectiveGraph);
+        clusterGroup = adaptive.groupBy;
+        clusterDepth = 0;
+        setFilters((f) => ({
+          ...DEFAULT_FILTERS,
+          showCtes: true,
+          groupBy: adaptive.groupBy,
+          groupBySchema: adaptive.groupBy === "schema",
+          layout: f.layout,
+          zenMode: f.zenMode,
+        }));
+        setDrillScope([]);
+        setFocusIds([]);
+        setFrontierExtraIds(new Set());
+      }
+      const traceRaw = pathsBetween(effectiveGraph, sourceId, targetId);
+      const trace =
+        traceRaw.node_ids.length > 0
+          ? traceRaw
+          : {
+              node_ids: [sourceId, targetId],
+              edges: effectiveGraph.edges.filter(
+                (e) => e.source === sourceId && e.target === targetId,
+              ),
+            };
+      setColumnTrace(null);
+      setPathTrace(trace);
+      setCollapsedSchemas((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        for (const nid of [sourceId, targetId]) {
+          const nd = effectiveGraph.nodes.find((n) => n.id === nid);
+          if (nd) {
+            const ck = nodeClusterKey(nd, clusterGroup, clusterDepth);
+            if (ck) next.delete(ck);
+          }
+        }
+        return next;
+      });
+      setSelectedId(targetId);
+      setCenterRequest((prev) => ({ id: targetId, seq: (prev?.seq ?? 0) + 1 }));
+      notify("Highlighting architectural violation");
+    },
+    [effectiveGraph, visibleNodes, activeGroupBy, folderDepth, notify],
+  );
+
+  const handleIncludeSchema = useCallback(
+    (schemaKey: string) => {
+      if (drillScope.some((s) => s.kind === "schema")) {
+        const drilledSchemas = drillScope
+          .filter((s) => s.kind === "schema")
+          .map((s) => s.value);
+        setDrillScope((prev) => prev.filter((s) => s.kind !== "schema"));
+        setFilters((f) => ({
+          ...f,
+          excludedSchemas: (f.excludedSchemas ?? []).filter((s) => s !== schemaKey),
+          schemas: [...new Set([...(f.schemas ?? []), ...drilledSchemas, schemaKey])],
+        }));
+      } else {
+        setFilters((f) => {
+          const nextExcluded = (f.excludedSchemas ?? []).filter((s) => s !== schemaKey);
+          const nextSchemas =
+            (f.schemas ?? []).length > 0 && !f.schemas!.includes(schemaKey)
+              ? [...f.schemas!, schemaKey]
+              : f.schemas;
+          const q = (f.selectorQuery ?? "").trim();
+          const nextQuery = q ? `${q} schema:${schemaKey}` : f.selectorQuery;
+          return {
+            ...f,
+            excludedSchemas: nextExcluded,
+            schemas: nextSchemas,
+            selectorQuery: nextQuery,
+          };
+        });
+      }
+      notify(`Included schema ${schemaKey}`);
+    },
+    [drillScope, notify],
   );
 
   const handleClearFocus = useCallback(() => {
@@ -270,7 +671,7 @@ export function App() {
       if (effectiveGraph && activeGroupBy !== "none") {
         const nd = effectiveGraph.nodes.find((n) => n.id === nodeId);
         if (nd) {
-          const ck = nodeClusterKey(nd, activeGroupBy);
+          const ck = nodeClusterKey(nd, activeGroupBy, folderDepth);
           if (ck) {
             setCollapsedSchemas((prev) => {
               if (!prev.has(ck)) return prev;
@@ -284,7 +685,7 @@ export function App() {
       setSelectedId(nodeId);
       setCenterRequest((prev) => ({ id: nodeId, seq: (prev?.seq ?? 0) + 1 }));
     },
-    [effectiveGraph, activeGroupBy],
+    [effectiveGraph, activeGroupBy, folderDepth],
   );
 
   const handleOpenFile = useCallback(async () => {
@@ -393,6 +794,7 @@ export function App() {
         handleClearFocus();
         return;
       }
+      setViewMode("graph");
       setFocusDepth({ upDepth: 2, downDepth: 2 });
       setFrontierExtraIds(new Set());
       setCollapsedSchemas(new Set());
@@ -592,6 +994,10 @@ export function App() {
         onToggleTheme={() => setIsDark((d) => !d)}
         zenMode={filters.zenMode}
         onToggleZenMode={() => setFilters((f) => ({ ...f, zenMode: !f.zenMode }))}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        presets={presets}
+        onApplyPreset={handleApplyPreset}
         groupBy={activeGroupBy}
         onGroupByChange={handleGroupByChange}
         groupBySchema={filters.groupBySchema}
@@ -658,6 +1064,8 @@ export function App() {
           setSelectedId(null);
           setColumnTrace(null);
           setPathTrace(null);
+          setDrillScope([]);
+          setViewMode("graph");
         }}
       />
 
@@ -689,129 +1097,202 @@ export function App() {
           onLoadSample={handleLoadSample}
         />
       ) : (
-        <div className="flex-1 flex min-h-0 overflow-hidden">
+        <>
           {!filters.zenMode && (
-            <Sidebar
-              graph={effectiveGraph}
-              visibleNodes={visibleNodes}
-              filters={filters}
-              onFiltersChange={handleFiltersChange}
-              selectedId={selectedId}
-              droppedIds={edits.droppedIds}
-              collapsedSchemas={collapsedSchemas}
-              onCollapseAllClusters={() => {
-                setCollapsedSchemas(new Set(allClusterKeys));
-                setFitSeq((s) => s + 1);
-              }}
-              onExpandAllClusters={() => {
-                setCollapsedSchemas(new Set());
-                setFitSeq((s) => s + 1);
-              }}
-              onSelectNode={revealAndSelectNode}
+            <FilterRibbon
+              totalNodes={effectiveGraph.nodes.length}
+              visibleCount={visibleNodes.length}
+              drillScope={drillScope}
+              onDrillScopePop={handleDrillScopePop}
+              selectorQuery={filters.selectorQuery ?? ""}
+              onSelectorChange={(q) => setFilters((f) => ({ ...f, selectorQuery: q }))}
+              selectorResult={selectorResult}
+              edgeMode={edgeMode}
+              onEdgeModeChange={(m) => setFilters((f) => ({ ...f, edgeMode: m }))}
+              bridgedEdgeCount={bridgedEdgeCount}
+              boundaryCount={boundaryIds.size}
+              colorLens={colorLens}
+              onColorLensChange={(lens) => setFilters((f) => ({ ...f, colorLens: lens }))}
+              hasActiveFilters={hasActiveFilters}
+              onResetAllFilters={handleResetAllFilters}
             />
           )}
 
-          <LineageCanvas
-            onLayoutSnapshot={(layout, state) => {
-              latestLayoutRef.current = { layout, state };
-            }}
-            nodes={visibleNodes}
-            edges={visibleEdges}
-            direction={filters.layout}
-            groupBySchema={filters.groupBySchema}
-            groupBy={activeGroupBy}
-            showColumnEdges={filters.showColumnEdges}
-            collapsedSchemas={collapsedSchemas}
-            expandedNodes={expandedNodes}
-            autoExpandColumns={autoExpandColumns}
-            selectedId={selectedId}
-            droppedIds={edits.droppedIds}
-            cycleIds={cycleNodeIds}
-            highlightCycles={filters.highlightCycles}
-            mainDb={filters.mainDb}
-            isDark={isDark}
-            columnTrace={columnTrace}
-            pathTrace={pathTrace}
-            hiddenNeighbors={hiddenNeighbors}
-            clusterKeysCount={allClusterKeys.length}
-            focusLabels={focusLabels}
-            focusDepth={focusDepth}
-            fitSeq={fitSeq}
-            centerRequest={centerRequest}
-            onSelectNode={handleSelectCanvasNode}
-            onToggleNodeExpand={(id) =>
-              setExpandedNodes((prev) => {
-                const next = new Set(prev);
-                if (next.has(id)) next.delete(id);
-                else next.add(id);
-                return next;
-              })
-            }
-            onToggleSchemaCollapse={(schemaName) =>
-              setCollapsedSchemas((prev) => {
-                const next = new Set(prev);
-                if (next.has(schemaName)) next.delete(schemaName);
-                else next.add(schemaName);
-                return next;
-              })
-            }
-            onCollapseAllClusters={() => {
-              setCollapsedSchemas(new Set(allClusterKeys));
-              setFitSeq((s) => s + 1);
-            }}
-            onExpandAllClusters={() => {
-              setCollapsedSchemas(new Set());
-              setFitSeq((s) => s + 1);
-            }}
-            onGroupByChange={handleGroupByChange}
-            onFocusDepthChange={(next) => {
-              setFocusDepth(next);
-              setFrontierExtraIds(new Set());
-              setFitSeq((s) => s + 1);
-            }}
-            onClearFocus={handleClearFocus}
-            onExpandFrontier={handleExpandFrontier}
-            onTraceColumn={handleTraceColumn}
-            onClearTrace={() => {
-              setColumnTrace(null);
-              setPathTrace(null);
-            }}
-            onDirectionChange={(dir) => setFilters((f) => ({ ...f, layout: dir }))}
-            onToggleGroupBySchema={() =>
-              handleGroupByChange(activeGroupBy === "schema" ? "none" : "schema")
-            }
-            onToggleAutoExpandColumns={() => setAutoExpandColumns((v) => !v)}
-            onExportSvg={handleExportSvg}
-            onExportPng={handleExportPng}
-          />
+          <div className="flex-1 flex min-h-0 overflow-hidden">
+            {!filters.zenMode && (
+              <Sidebar
+                graph={effectiveGraph}
+                visibleNodes={visibleNodes}
+                filters={filters}
+                onFiltersChange={handleFiltersChange}
+                selectedId={selectedId}
+                droppedIds={edits.droppedIds}
+                collapsedSchemas={collapsedSchemas}
+                blastRadiusMap={blastRadiusMap}
+                maxBlastRadius={maxBlastRadius}
+                onCollapseAllClusters={() => {
+                  setCollapsedSchemas(new Set(allClusterKeys));
+                  setFitSeq((s) => s + 1);
+                }}
+                onExpandAllClusters={() => {
+                  setCollapsedSchemas(new Set());
+                  setFitSeq((s) => s + 1);
+                }}
+                onSelectNode={revealAndSelectNode}
+              />
+            )}
 
-          {!filters.zenMode && selectedNode && (
-            <InspectorPanel
-              graph={effectiveGraph}
-              node={selectedNode}
-              isDropped={edits.droppedIds.includes(selectedNode.id)}
-              isFocused={focusIds.includes(selectedNode.id)}
-              columnTrace={columnTrace}
-              onSelectNode={revealAndSelectNode}
-              onFocusNode={handleFocusNode}
-              onToggleDrop={handleToggleDrop}
-              onTraceColumn={handleTraceColumn}
-              onClearTrace={() => {
-                setColumnTrace(null);
-                setPathTrace(null);
-              }}
-              onClose={() => setSelectedId(null)}
-            />
-          )}
-        </div>
+            {viewMode === "matrix" ? (
+              <ArchitectureMatrixView
+                graph={effectiveGraph}
+                visibleNodes={visibleNodes}
+                visibleEdges={visibleEdges}
+                blastRadiusMap={blastRadiusMap}
+                selectedId={selectedId}
+                onSelectNode={revealAndSelectNode}
+                onFocusNode={handleFocusNode}
+                onOpenCellInGraph={handleOpenCellInGraph}
+              />
+            ) : viewMode === "coupling" ? (
+              <SchemaCouplingView
+                graph={effectiveGraph}
+                visibleNodes={visibleNodes}
+                visibleEdges={visibleEdges}
+                blastRadiusMap={blastRadiusMap}
+                onInspectViolation={handleInspectViolation}
+                onFocusNode={handleFocusNode}
+                onOpenBucketPairInGraph={handleOpenBucketPairInGraph}
+              />
+            ) : (
+              <LineageCanvas
+                onLayoutSnapshot={(layout, state) => {
+                  latestLayoutRef.current = { layout, state };
+                }}
+                nodes={visibleNodes}
+                edges={visibleEdges}
+                direction={filters.layout}
+                groupBySchema={filters.groupBySchema}
+                groupBy={activeGroupBy}
+                folderDepth={folderDepth}
+                showColumnEdges={filters.showColumnEdges}
+                collapsedSchemas={collapsedSchemas}
+                expandedNodes={expandedNodes}
+                autoExpandColumns={autoExpandColumns}
+                selectedId={selectedId}
+                droppedIds={edits.droppedIds}
+                cycleIds={cycleNodeIds}
+                highlightCycles={filters.highlightCycles}
+                mainDb={filters.mainDb}
+                isDark={isDark}
+                columnTrace={columnTrace}
+                pathTrace={pathTrace}
+                hiddenNeighbors={hiddenNeighbors}
+                clusterKeysCount={allClusterKeys.length}
+                focusLabels={focusLabels}
+                focusDepth={focusDepth}
+                fitSeq={fitSeq}
+                centerRequest={centerRequest}
+                colorLens={colorLens}
+                blastRadiusMap={blastRadiusMap}
+                maxBlastRadius={maxBlastRadius}
+                boundaryIds={boundaryIds}
+                semanticZoom={Boolean(filters.semanticZoom)}
+                onSelectNode={handleSelectCanvasNode}
+                onToggleNodeExpand={(id) =>
+                  setExpandedNodes((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(id)) next.delete(id);
+                    else next.add(id);
+                    return next;
+                  })
+                }
+                onToggleSchemaCollapse={(schemaName) =>
+                  setCollapsedSchemas((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(schemaName)) next.delete(schemaName);
+                    else next.add(schemaName);
+                    return next;
+                  })
+                }
+                onDrillIntoCluster={handleDrillIntoCluster}
+                onCollapseAllClusters={() => {
+                  setCollapsedSchemas(new Set(allClusterKeys));
+                  setFitSeq((s) => s + 1);
+                }}
+                onExpandAllClusters={() => {
+                  setCollapsedSchemas(new Set());
+                  setFitSeq((s) => s + 1);
+                }}
+                onGroupByChange={handleGroupByChange}
+                onFolderDepthChange={handleFolderDepthChange}
+                onToggleSemanticZoom={() =>
+                  setFilters((f) => ({ ...f, semanticZoom: !f.semanticZoom }))
+                }
+                onFocusDepthChange={(next) => {
+                  setFocusDepth(next);
+                  setFrontierExtraIds(new Set());
+                  setFitSeq((s) => s + 1);
+                }}
+                onClearFocus={handleClearFocus}
+                onExpandFrontier={handleExpandFrontier}
+                onTraceColumn={handleTraceColumn}
+                onClearTrace={() => {
+                  setColumnTrace(null);
+                  setPathTrace(null);
+                }}
+                onDirectionChange={(dir) => setFilters((f) => ({ ...f, layout: dir }))}
+                onToggleGroupBySchema={() =>
+                  handleGroupByChange(activeGroupBy === "schema" ? "none" : "schema")
+                }
+                onToggleAutoExpandColumns={() => setAutoExpandColumns((v) => !v)}
+                onExportSvg={handleExportSvg}
+                onExportPng={handleExportPng}
+              />
+            )}
+
+            {!filters.zenMode && selectedNode && (
+              <InspectorPanel
+                graph={effectiveGraph}
+                node={selectedNode}
+                isDropped={edits.droppedIds.includes(selectedNode.id)}
+                isFocused={focusIds.includes(selectedNode.id)}
+                blastRadius={blastRadiusMap.get(selectedNode.id) ?? 0}
+                isBoundary={boundaryIds.has(selectedNode.id)}
+                onIncludeSchema={handleIncludeSchema}
+                onSelectTag={(tag) =>
+                  setFilters((f) => ({
+                    ...f,
+                    tags: f.tags?.includes(tag) ? f.tags : [...(f.tags ?? []), tag],
+                  }))
+                }
+                columnTrace={columnTrace}
+                onSelectNode={revealAndSelectNode}
+                onFocusNode={handleFocusNode}
+                onToggleDrop={handleToggleDrop}
+                onTraceColumn={handleTraceColumn}
+                onClearTrace={() => {
+                  setColumnTrace(null);
+                  setPathTrace(null);
+                }}
+                onClose={() => setSelectedId(null)}
+              />
+            )}
+          </div>
+        </>
       )}
 
       {effectiveGraph && (
         <SearchPalette
           open={searchOpen}
           nodes={effectiveGraph.nodes}
+          graph={effectiveGraph}
           onClose={() => setSearchOpen(false)}
           onSelectNode={revealAndSelectNode}
+          onApplySelector={(q) => {
+            setFilters((f) => ({ ...f, selectorQuery: q }));
+            setViewMode("graph");
+            setFitSeq((s) => s + 1);
+          }}
         />
       )}
 

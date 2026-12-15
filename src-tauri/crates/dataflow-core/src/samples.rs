@@ -296,20 +296,61 @@ struct ManifestModelSpec<'a> {
     tags: &'a [&'a str],
 }
 
+fn domain_owner(domain: &str) -> &'static str {
+    match domain {
+        "liquidity" | "treasury" => "treasury-platform",
+        "customers" => "crm-data",
+        "lending" => "risk-analytics",
+        "payments" => "payments-core",
+        "regulatory" => "regulatory-reporting",
+        _ => "data-platform",
+    }
+}
+
+fn schema_access(schema: &str) -> &'static str {
+    match schema {
+        "staging" | "intermediate" => "private",
+        "raw_vault" | "business_vault" | "snapshots" => "protected",
+        _ => "public",
+    }
+}
+
 fn manifest_model(spec: ManifestModelSpec<'_>) -> (String, serde_json::Value) {
     let uid = format!("model.nordic_bank.{}", spec.name);
     let fqn: Vec<&str> = std::iter::once("nordic_bank")
         .chain(spec.fqn_parts.iter().copied())
         .chain(std::iter::once(spec.name))
         .collect();
+    let domain = spec.fqn_parts.last().copied().unwrap_or("core");
+    let owner = domain_owner(domain);
+    let access = schema_access(spec.schema);
+    let mut all_tags: Vec<String> = spec.tags.iter().map(|s| (*s).to_string()).collect();
+    if matches!(domain, "regulatory" | "liquidity") && !all_tags.iter().any(|t| t == "regulatory") {
+        all_tags.push("regulatory".to_string());
+    }
+    if domain == "customers" && !all_tags.iter().any(|t| t == "pii") {
+        all_tags.push("pii".to_string());
+    }
+    if matches!(spec.schema, "marts" | "dwh_fct" | "dwh_dim")
+        && !all_tags.iter().any(|t| t == "tier1")
+    {
+        all_tags.push("tier1".to_string());
+    }
+    if !all_tags.iter().any(|t| t == "daily") {
+        all_tags.push("daily".to_string());
+    }
     let val = serde_json::json!({
         "resource_type": "model",
+        "package_name": "nordic_bank",
         "name": spec.name,
         "database": "dwh_nordic",
         "schema": spec.schema,
+        "group": domain,
+        "access": access,
+        "meta": { "owner": owner },
         "fqn": fqn,
-        "config": { "materialized": spec.materialized },
-        "tags": spec.tags,
+        "config": { "materialized": spec.materialized, "access": access, "group": domain },
+        "tags": all_tags,
         "columns": col_map(spec.cols),
         "raw_code": spec.raw_code,
         "depends_on": { "nodes": spec.deps }
@@ -366,14 +407,26 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     for (sys, tbl, domain, cols) in source_specs {
         let suid = format!("source.nordic_bank.{sys}.{tbl}");
+        let mut src_tags = vec![*domain, "source", "daily"];
+        if *domain == "customers" {
+            src_tags.push("pii");
+        }
+        if *domain == "regulatory" || *domain == "liquidity" {
+            src_tags.push("regulatory");
+        }
         sources.insert(
             suid.clone(),
             serde_json::json!({
                 "resource_type": "source",
+                "package_name": "nordic_bank",
                 "source_name": sys,
                 "name": tbl,
                 "database": "raw_nordic",
                 "schema": sys,
+                "group": domain,
+                "access": "public",
+                "meta": { "owner": domain_owner(domain) },
+                "tags": src_tags,
                 "columns": col_map(cols),
             }),
         );
@@ -398,21 +451,26 @@ fn build_nordic_bank_dbt_manifest() -> String {
     }
 
     // 4 Seeds
-    let seed_specs: &[(&str, &[ColSpec<'_>])] = &[
-        ("seed_fylke_kommune", &[("kommune_code", "STRING"), ("kommune", "STRING"), ("fylke", "STRING"), ("region", "STRING")]),
-        ("seed_product_mapping", &[("product_code", "STRING"), ("product_group", "STRING"), ("risk_bucket", "STRING")]),
-        ("seed_fx_rates", &[("currency_code", "STRING"), ("rate_to_nok", "NUMERIC"), ("effective_date", "DATE")]),
-        ("seed_risk_weights", &[("asset_class", "STRING"), ("risk_weight_pct", "NUMERIC"), ("basel_tier", "STRING")]),
+    let seed_specs: &[(&str, &str, &[ColSpec<'_>])] = &[
+        ("seed_fylke_kommune", "liquidity", &[("kommune_code", "STRING"), ("kommune", "STRING"), ("fylke", "STRING"), ("region", "STRING")]),
+        ("seed_product_mapping", "lending", &[("product_code", "STRING"), ("product_group", "STRING"), ("risk_bucket", "STRING")]),
+        ("seed_fx_rates", "payments", &[("currency_code", "STRING"), ("rate_to_nok", "NUMERIC"), ("effective_date", "DATE")]),
+        ("seed_risk_weights", "regulatory", &[("asset_class", "STRING"), ("risk_weight_pct", "NUMERIC"), ("basel_tier", "STRING")]),
     ];
-    for (sname, cols) in seed_specs {
+    for (sname, domain, cols) in seed_specs {
         let uid = format!("seed.nordic_bank.{sname}");
         nodes.insert(
             uid,
             serde_json::json!({
                 "resource_type": "seed",
+                "package_name": "nordic_bank",
                 "name": sname,
                 "database": "dwh_nordic",
                 "schema": "seeds",
+                "group": domain,
+                "access": "public",
+                "meta": { "owner": domain_owner(domain) },
+                "tags": [domain, "seed", "static"],
                 "fqn": ["nordic_bank", "seeds", sname],
                 "columns": col_map(cols),
                 "depends_on": { "nodes": [] }
@@ -803,9 +861,9 @@ fn build_nordic_bank_dbt_manifest() -> String {
         ("rpt_finanstilsynet_lcr", "regulatory", "view", &["model.nordic_bank.mart_liquidity_executive", "model.nordic_bank.fct_basel_capital"],
          "SELECT m.year_month, m.fylke, m.lcr_ratio, SUM(b.total_rwa_nok) AS total_rwa_nok FROM {{ ref('mart_liquidity_executive') }} m LEFT JOIN {{ ref('fct_basel_capital') }} b ON m.fylke = b.customer_id GROUP BY m.year_month, m.fylke, m.lcr_ratio",
          &[("year_month", "STRING"), ("fylke", "STRING"), ("lcr_ratio", "NUMERIC"), ("total_rwa_nok", "NUMERIC")]),
-        ("rpt_aml_supervisory", "regulatory", "view", &["model.nordic_bank.fct_aml_incidents", "model.nordic_bank.mart_customer_360"],
-         "SELECT c.aldersgruppe, COUNT(a.alert_id) AS alert_count, SUM(a.amount_nok) AS flagged_nok FROM {{ ref('fct_aml_incidents') }} a JOIN {{ ref('mart_customer_360') }} c ON a.customer_id = c.customer_id GROUP BY c.aldersgruppe",
-         &[("aldersgruppe", "STRING"), ("alert_count", "BIGINT"), ("flagged_nok", "NUMERIC")]),
+        ("rpt_aml_supervisory", "regulatory", "view", &["model.nordic_bank.fct_aml_incidents", "model.nordic_bank.mart_customer_360", "source.nordic_bank.card_network.sanctions_hits"],
+         "SELECT c.aldersgruppe, COUNT(a.alert_id) AS alert_count, SUM(a.amount_nok) AS flagged_nok, MAX(s.match_score) AS max_sanctions_score FROM {{ ref('fct_aml_incidents') }} a JOIN {{ ref('mart_customer_360') }} c ON a.customer_id = c.customer_id LEFT JOIN {{ source('card_network', 'sanctions_hits') }} s ON a.alert_id = s.alert_id GROUP BY c.aldersgruppe",
+         &[("aldersgruppe", "STRING"), ("alert_count", "BIGINT"), ("flagged_nok", "NUMERIC"), ("max_sanctions_score", "NUMERIC")]),
     ];
 
     for (name, domain, mat, deps, sql, cols) in mart_models {
@@ -824,21 +882,26 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     // 3 Snapshots
     let snap_specs = [
-        ("snap_customer_tier", "model.nordic_bank.stg_customer_demographics", "SELECT customer_id, aldersgruppe, gjeldsgrad FROM {{ ref('stg_customer_demographics') }}"),
-        ("snap_loan_collateral", "model.nordic_bank.stg_collateral_valuations", "SELECT collateral_id, loan_id, appraised_nok FROM {{ ref('stg_collateral_valuations') }}"),
-        ("snap_credit_limits", "model.nordic_bank.stg_facility_limits", "SELECT facility_id, customer_id, limit_nok FROM {{ ref('stg_facility_limits') }}"),
+        ("snap_customer_tier", "customers", "model.nordic_bank.stg_customer_demographics", "SELECT customer_id, aldersgruppe, gjeldsgrad FROM {{ ref('stg_customer_demographics') }}"),
+        ("snap_loan_collateral", "lending", "model.nordic_bank.stg_collateral_valuations", "SELECT collateral_id, loan_id, appraised_nok FROM {{ ref('stg_collateral_valuations') }}"),
+        ("snap_credit_limits", "liquidity", "model.nordic_bank.stg_facility_limits", "SELECT facility_id, customer_id, limit_nok FROM {{ ref('stg_facility_limits') }}"),
     ];
-    for (sname, dep, sql) in snap_specs {
+    for (sname, domain, dep, sql) in snap_specs {
         let uid = format!("snapshot.nordic_bank.{sname}");
         nodes.insert(
             uid,
             serde_json::json!({
                 "resource_type": "snapshot",
+                "package_name": "nordic_bank",
                 "name": sname,
                 "database": "dwh_nordic",
                 "schema": "snapshots",
+                "group": domain,
+                "access": "protected",
+                "meta": { "owner": domain_owner(domain) },
+                "tags": [domain, "snapshot", "daily"],
                 "fqn": ["nordic_bank", "snapshots", sname],
-                "config": { "materialized": "snapshot" },
+                "config": { "materialized": "snapshot", "access": "protected", "group": domain },
                 "raw_code": sql,
                 "depends_on": { "nodes": [dep] }
             }),
@@ -846,17 +909,21 @@ fn build_nordic_bank_dbt_manifest() -> String {
     }
 
     // 3 Semantic Models
-    let sm_specs: &[(&str, &str, &str, &str, &str)] = &[
-        ("sm_liquidity_metrics", "model.nordic_bank.fct_liquidity_daily", "customer_id", "fylke", "total_balance_nok"),
-        ("sm_credit_portfolio", "model.nordic_bank.fct_loan_portfolio", "loan_id", "product_code", "principal_nok"),
-        ("sm_payment_volume", "model.nordic_bank.fct_payment_settlement", "payment_id", "currency_code", "amount_nok"),
+    let sm_specs: &[(&str, &str, &str, &str, &str, &str)] = &[
+        ("sm_liquidity_metrics", "liquidity", "model.nordic_bank.fct_liquidity_daily", "customer_id", "fylke", "total_balance_nok"),
+        ("sm_credit_portfolio", "lending", "model.nordic_bank.fct_loan_portfolio", "loan_id", "product_code", "principal_nok"),
+        ("sm_payment_volume", "payments", "model.nordic_bank.fct_payment_settlement", "payment_id", "currency_code", "amount_nok"),
     ];
-    for (name, dep, ent, dim, meas) in sm_specs {
+    for (name, domain, dep, ent, dim, meas) in sm_specs {
         let uid = format!("semantic_model.nordic_bank.{name}");
         semantic_models.insert(
             uid,
             serde_json::json!({
+                "package_name": "nordic_bank",
                 "name": name,
+                "group": domain,
+                "access": "public",
+                "meta": { "owner": domain_owner(domain) },
                 "description": format!("Semantic layer model over {dep}"),
                 "entities": [{ "name": ent, "type": "primary" }],
                 "dimensions": [{ "name": dim, "type": "categorical" }],
@@ -867,42 +934,50 @@ fn build_nordic_bank_dbt_manifest() -> String {
     }
 
     // 4 Metrics
-    let met_specs: &[(&str, &str, &[&str])] = &[
-        ("metric_lcr_coverage_ratio", "Liquidity Coverage Ratio (LCR %)", &["semantic_model.nordic_bank.sm_liquidity_metrics"]),
-        ("metric_net_interest_margin", "Net Interest Margin (NIM bps)", &["semantic_model.nordic_bank.sm_liquidity_metrics", "semantic_model.nordic_bank.sm_credit_portfolio"]),
-        ("metric_default_rate_90d", "90+ Days Past Due Default Rate", &["semantic_model.nordic_bank.sm_credit_portfolio"]),
-        ("metric_instant_payment_share", "Real-Time Instant Payment Share", &["semantic_model.nordic_bank.sm_payment_volume"]),
+    let met_specs: &[(&str, &str, &str, &[&str])] = &[
+        ("metric_lcr_coverage_ratio", "liquidity", "Liquidity Coverage Ratio (LCR %)", &["semantic_model.nordic_bank.sm_liquidity_metrics"]),
+        ("metric_net_interest_margin", "treasury", "Net Interest Margin (NIM bps)", &["semantic_model.nordic_bank.sm_liquidity_metrics", "semantic_model.nordic_bank.sm_credit_portfolio"]),
+        ("metric_default_rate_90d", "lending", "90+ Days Past Due Default Rate", &["semantic_model.nordic_bank.sm_credit_portfolio"]),
+        ("metric_instant_payment_share", "payments", "Real-Time Instant Payment Share", &["semantic_model.nordic_bank.sm_payment_volume"]),
     ];
-    for (name, desc, deps) in met_specs {
+    for (name, domain, desc, deps) in met_specs {
         let uid = format!("metric.nordic_bank.{name}");
         metrics.insert(
             uid,
             serde_json::json!({
+                "package_name": "nordic_bank",
                 "name": name,
+                "group": domain,
+                "access": "public",
+                "meta": { "owner": domain_owner(domain) },
                 "type": "derived",
                 "description": desc,
-                "tags": ["executive", "kpi"],
+                "tags": ["executive", "kpi", domain],
                 "depends_on": { "nodes": deps }
             }),
         );
     }
 
     // 4 Exposures
-    let exp_specs: &[(&str, &str, &str, &[&str])] = &[
-        ("powerbi_liquidity_board", "dashboard", "Executive Liquidity & Segment Steering Dashboard", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.mart_liquidity_executive"]),
-        ("finanstilsynet_lcr_report", "application", "Automated Finanstilsynet LCR Regulatory Submission", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.rpt_finanstilsynet_lcr"]),
-        ("credit_pd_scoring_ml", "ml", "IFRS-9 PD / LGD Credit Risk Scoring Pipeline", &["metric.nordic_bank.metric_default_rate_90d", "model.nordic_bank.mart_credit_risk_board"]),
-        ("treasury_alm_portal", "dashboard", "Treasury Balance Sheet ALM & Hedging Portal", &["metric.nordic_bank.metric_net_interest_margin", "model.nordic_bank.mart_treasury_alm"]),
+    let exp_specs: &[(&str, &str, &str, &str, &[&str])] = &[
+        ("powerbi_liquidity_board", "liquidity", "dashboard", "Executive Liquidity & Segment Steering Dashboard", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.mart_liquidity_executive"]),
+        ("finanstilsynet_lcr_report", "regulatory", "application", "Automated Finanstilsynet LCR Regulatory Submission", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.rpt_finanstilsynet_lcr"]),
+        ("credit_pd_scoring_ml", "lending", "ml", "IFRS-9 PD / LGD Credit Risk Scoring Pipeline", &["metric.nordic_bank.metric_default_rate_90d", "model.nordic_bank.mart_credit_risk_board"]),
+        ("treasury_alm_portal", "treasury", "dashboard", "Treasury Balance Sheet ALM & Hedging Portal", &["metric.nordic_bank.metric_net_interest_margin", "model.nordic_bank.mart_treasury_alm"]),
     ];
-    for (name, etype, desc, deps) in exp_specs {
+    for (name, domain, etype, desc, deps) in exp_specs {
         let uid = format!("exposure.nordic_bank.{name}");
         exposures.insert(
             uid,
             serde_json::json!({
+                "package_name": "nordic_bank",
                 "name": name,
+                "group": domain,
+                "access": "public",
+                "meta": { "owner": domain_owner(domain) },
                 "type": etype,
                 "description": desc,
-                "tags": ["production"],
+                "tags": ["production", "tier1", domain],
                 "depends_on": { "nodes": deps }
             }),
         );

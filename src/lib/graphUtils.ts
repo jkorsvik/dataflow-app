@@ -1,12 +1,15 @@
+import { evaluateSelector, type SelectorResult } from "./selectors";
 import type {
   ColumnLineageEdge,
   ColumnTraceResult,
   DataFlowGraph,
   Dialect,
+  DrillScopeItem,
   EdgeKind,
   EditState,
   FilterState,
   FocusDepth,
+  FolderDepth,
   GraphEdge,
   GraphNode,
   GraphStats,
@@ -433,17 +436,185 @@ export function nodeSchemaKey(node: GraphNode): string {
   return [node.database, node.schema].filter(Boolean).join(".");
 }
 
-export function nodeClusterKey(node: GraphNode, mode: GroupByMode): string {
-  if (mode === "none" || node.type === "cte") return "";
-  if (mode === "schema") return nodeSchemaKey(node);
-  if (mode === "layer") return getNodeObjectClass(node);
-  // mode === "folder"
-  const cleanedFolder = node.folder.replace(/^\/+|\/+$/g, "");
-  if (cleanedFolder) return cleanedFolder;
+export function getNodeDatabase(node: GraphNode): string {
+  if (node.type === "cte") return "";
+  return (node.database || node.schema || "").trim();
+}
+
+export function getNodeOwner(node: GraphNode): string {
+  return String(node.metadata?.owner ?? "").trim();
+}
+
+export function getNodeGroup(node: GraphNode): string {
+  return String(node.metadata?.group ?? "").trim();
+}
+
+export function getNodePackage(node: GraphNode): string {
+  return String(node.metadata?.package ?? "").trim();
+}
+
+export function getNodeAccess(node: GraphNode): string {
+  return String(node.metadata?.access ?? "").trim().toLowerCase();
+}
+
+export function getNodeFolderAtDepth(node: GraphNode, depth: FolderDepth = 0): string {
+  if (node.type === "cte") return "";
+  const cleaned = node.folder.replace(/^\/+|\/+$/g, "");
+  if (cleaned) {
+    if (depth === 1 || depth === 2) {
+      return cleaned.split("/").slice(0, depth).join("/");
+    }
+    return cleaned;
+  }
   if (node.type === "dbt_source") {
     return String(node.metadata?.source_name ?? node.schema ?? "") || "sources";
   }
-  return nodeSchemaKey(node) || (node.type === "dbt_seed" ? "seeds" : "ungrouped");
+  if (node.type === "dbt_seed") return "seeds";
+  if (node.type === "dbt_snapshot") return "snapshots";
+  if (node.type === "dbt_exposure") return "exposures";
+  if (node.type === "dbt_metric") return "metrics";
+  if (node.type === "dbt_semantic_model") return "semantic_models";
+  return "";
+}
+
+export function nodeClusterKey(
+  node: GraphNode,
+  mode: GroupByMode,
+  folderDepth: FolderDepth = 0,
+): string {
+  if (mode === "none" || node.type === "cte") return "";
+  if (mode === "database") return getNodeDatabase(node) || "default";
+  if (mode === "schema") return nodeSchemaKey(node);
+  if (mode === "layer") return getNodeObjectClass(node);
+  // mode === "folder"
+  const f = getNodeFolderAtDepth(node, folderDepth);
+  return f || nodeSchemaKey(node) || "ungrouped";
+}
+
+export function computeBlastRadiusMap(graph: DataFlowGraph): Map<string, number> {
+  const { down } = buildAdjacency(graph.nodes, graph.edges);
+  const memo = new Map<string, Set<string>>();
+
+  const collect = (id: string, stack: Set<string>): Set<string> => {
+    const cached = memo.get(id);
+    if (cached) return cached;
+    if (stack.has(id)) return new Set();
+    stack.add(id);
+    const reachable = new Set<string>();
+    for (const child of down.get(id) ?? []) {
+      reachable.add(child);
+      for (const desc of collect(child, stack)) {
+        reachable.add(desc);
+      }
+    }
+    stack.delete(id);
+    // Cache only acyclic / completed subtrees
+    if (stack.size === 0) {
+      memo.set(id, reachable);
+    }
+    return reachable;
+  };
+
+  const counts = new Map<string, number>();
+  for (const n of graph.nodes) {
+    if (graph.stats.cycles.length > 0) {
+      // Safe exact BFS when cycles exist
+      counts.set(n.id, bfsLineage(down, n.id, null).size);
+    } else {
+      const r = collect(n.id, new Set());
+      memo.set(n.id, r);
+      counts.set(n.id, r.size);
+    }
+  }
+  return counts;
+}
+
+export function computeBridgedEdges(
+  graph: DataFlowGraph,
+  allowedIds: Set<string>,
+  directEdges: GraphEdge[],
+): GraphEdge[] {
+  if (allowedIds.size < 2 || allowedIds.size === graph.nodes.length) return [];
+
+  const { down } = buildAdjacency(graph.nodes, graph.edges);
+  const labelOf = new Map<string, string>(graph.nodes.map((n) => [n.id, n.label]));
+  const directPairs = new Set<string>(directEdges.map((e) => `${e.source}\0${e.target}`));
+
+  const bridged: GraphEdge[] = [];
+  const MAX_BRIDGES_PER_SOURCE = 24;
+  const MAX_TOTAL_BRIDGES = 600;
+
+  for (const srcId of allowedIds) {
+    if (bridged.length >= MAX_TOTAL_BRIDGES) break;
+    const directOut = down.get(srcId);
+    if (!directOut || directOut.size === 0) continue;
+
+    // BFS ONLY through hidden (!allowed) nodes
+    const visitedHidden = new Set<string>();
+    const parent = new Map<string, string>();
+    const queue: [string, number][] = [];
+    const targetPaths = new Map<string, { minHops: number; viaNames: Set<string> }>();
+
+    for (const nxt of directOut) {
+      if (!allowedIds.has(nxt) && !visitedHidden.has(nxt)) {
+        visitedHidden.add(nxt);
+        parent.set(nxt, srcId);
+        queue.push([nxt, 1]);
+      }
+    }
+
+    let qh = 0;
+    while (qh < queue.length) {
+      const [cur, depth] = queue[qh++];
+      const curLabel = labelOf.get(cur) ?? cur;
+      for (const nxt of down.get(cur) ?? []) {
+        if (nxt === srcId) continue;
+        if (allowedIds.has(nxt)) {
+          if (directPairs.has(`${srcId}\0${nxt}`)) continue;
+          const hops = depth + 1;
+          let rec = targetPaths.get(nxt);
+          if (!rec) {
+            rec = { minHops: hops, viaNames: new Set() };
+            targetPaths.set(nxt, rec);
+          } else {
+            rec.minHops = Math.min(rec.minHops, hops);
+          }
+          rec.viaNames.add(curLabel);
+          // Reconstruct chain intermediate labels for sampleVia
+          let trace = cur;
+          while (trace && trace !== srcId) {
+            rec.viaNames.add(labelOf.get(trace) ?? trace);
+            trace = parent.get(trace) ?? "";
+          }
+        } else if (!visitedHidden.has(nxt)) {
+          visitedHidden.add(nxt);
+          parent.set(nxt, cur);
+          queue.push([nxt, depth + 1]);
+        }
+      }
+    }
+
+    const entries = [...targetPaths.entries()]
+      .sort((a, b) => a[1].minHops - b[1].minHops || a[0].localeCompare(b[0]))
+      .slice(0, MAX_BRIDGES_PER_SOURCE);
+
+    for (const [tgtId, info] of entries) {
+      if (bridged.length >= MAX_TOTAL_BRIDGES) break;
+      const sample = [...info.viaNames].slice(0, 3);
+      bridged.push({
+        source: srcId,
+        target: tgtId,
+        kind: "dependency",
+        bridged: {
+          hops: info.minHops,
+          viaCount: info.viaNames.size,
+          sampleVia: sample,
+        },
+      });
+    }
+  }
+
+  return bridged;
 }
 
 export function getAdaptiveGraphDefaults(graph: DataFlowGraph): {
@@ -776,37 +947,133 @@ export function applyEditsToGraph(graph: DataFlowGraph, edits: EditState): DataF
   };
 }
 
+export interface FilterGraphResult {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  boundaryIds: Set<string>;
+  bridgedEdgeCount: number;
+  selectorResult?: SelectorResult;
+}
+
 export function filterAndFocusGraph(
   graph: DataFlowGraph,
   filters: FilterState,
   focusIds: string[],
   depth: number | null | FocusDepth,
   extraVisibleIds?: Set<string>,
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  drillScope?: DrillScopeItem[],
+): FilterGraphResult {
+  const selectorQuery = (filters.selectorQuery ?? "").trim();
+  const selectorResult = selectorQuery ? evaluateSelector(graph, selectorQuery) : undefined;
+  const selectorActive = !!(selectorResult && selectorResult.valid);
+
+  const dbIncludes = new Set(filters.databases ?? []);
+  const dbExcludes = new Set(filters.excludedDatabases ?? []);
+  const schemaIncludes = new Set(filters.schemas ?? []);
+  if (filters.database) schemaIncludes.add(filters.database);
+  const schemaExcludes = new Set(filters.excludedSchemas ?? []);
+
+  const folderIncludes = filters.folders ?? [];
+  const allFolderIncludes = filters.folder
+    ? [...folderIncludes, filters.folder]
+    : folderIncludes;
+  const folderExcludes = filters.excludedFolders ?? [];
+
+  const classIncludes = filters.classes ?? [];
+  const classExcludes = new Set(filters.excludedClasses ?? []);
+  const matIncludes = filters.materializations ?? [];
+  const tagIncludes = filters.tags ?? [];
+  const tagExcludes = new Set(filters.excludedTags ?? []);
+  const ownerIncludes = new Set(filters.owners ?? []);
+  const packageIncludes = new Set(filters.packages ?? []);
+  const accessIncludes = new Set(filters.accesses ?? []);
+
   const allowed = new Set<string>();
-  const classFilter = filters.classes ?? [];
-  const matFilter = filters.materializations ?? [];
   for (const n of graph.nodes) {
     if (!filters.showCtes && n.type === "cte") continue;
-    if (filters.types.length > 0 && !filters.types.includes(n.type)) continue;
-    if (classFilter.length > 0 && !classFilter.includes(getNodeObjectClass(n))) continue;
-    if (matFilter.length > 0 && !matFilter.includes(getNodeMaterialization(n))) continue;
-    if (filters.database) {
-      const db = nodeSchemaKey(n) || n.database || n.schema;
-      if (db !== filters.database) continue;
+    if (selectorActive && !selectorResult!.matchedIds.has(n.id)) continue;
+
+    if (drillScope && drillScope.length > 0) {
+      let inScope = true;
+      for (const sc of drillScope) {
+        if (sc.kind === "database" && getNodeDatabase(n) !== sc.value) {
+          inScope = false;
+          break;
+        }
+        if (sc.kind === "schema") {
+          const sk = nodeSchemaKey(n) || n.database || n.schema;
+          if (sk !== sc.value && n.schema !== sc.value) {
+            inScope = false;
+            break;
+          }
+        }
+        if (sc.kind === "folder") {
+          const f = getNodeFolderAtDepth(n, 0);
+          if (f !== sc.value && !f.startsWith(`${sc.value}/`)) {
+            inScope = false;
+            break;
+          }
+        }
+        if (sc.kind === "layer" && getNodeObjectClass(n) !== sc.value) {
+          inScope = false;
+          break;
+        }
+      }
+      if (!inScope) continue;
     }
-    if (filters.folder && !n.folder.startsWith(filters.folder)) continue;
+
+    if (filters.types.length > 0 && !filters.types.includes(n.type)) continue;
+
+    const cls = getNodeObjectClass(n);
+    if (classIncludes.length > 0 && !classIncludes.includes(cls)) continue;
+    if (classExcludes.has(cls)) continue;
+
+    if (matIncludes.length > 0 && !matIncludes.includes(getNodeMaterialization(n))) continue;
+
+    const dbKey = getNodeDatabase(n);
+    if (dbIncludes.size > 0 && !dbIncludes.has(dbKey)) continue;
+    if (dbExcludes.has(dbKey)) continue;
+
+    const skKey = nodeSchemaKey(n) || n.database || n.schema;
+    if (schemaIncludes.size > 0 && !schemaIncludes.has(skKey)) continue;
+    if (schemaExcludes.has(skKey)) continue;
+
+    const cleanedFolder = getNodeFolderAtDepth(n, 0);
+    if (
+      allFolderIncludes.length > 0 &&
+      !allFolderIncludes.some(
+        (pref) => cleanedFolder === pref || cleanedFolder.startsWith(`${pref}/`),
+      )
+    ) {
+      continue;
+    }
+    if (
+      folderExcludes.some(
+        (pref) => cleanedFolder === pref || cleanedFolder.startsWith(`${pref}/`),
+      )
+    ) {
+      continue;
+    }
+
+    const nodeTags = n.tags ?? [];
+    if (tagIncludes.length > 0 && !tagIncludes.some((t) => nodeTags.includes(t))) continue;
+    if (tagExcludes.size > 0 && nodeTags.some((t) => tagExcludes.has(t))) continue;
+
+    if (ownerIncludes.size > 0 && !ownerIncludes.has(getNodeOwner(n))) continue;
+    if (packageIncludes.size > 0 && !packageIncludes.has(getNodePackage(n))) continue;
+    if (accessIncludes.size > 0 && !accessIncludes.has(getNodeAccess(n))) continue;
+
     allowed.add(n.id);
   }
 
   let nodes = graph.nodes.filter((n) => allowed.has(n.id));
   let edges = graph.edges.filter((e) => allowed.has(e.source) && allowed.has(e.target));
+  const boundaryIds = new Set<string>();
+  let bridgedEdgeCount = 0;
 
   if (focusIds.length > 0) {
-    const upDepth =
-      typeof depth === "object" && depth !== null ? depth.upDepth : depth;
-    const downDepth =
-      typeof depth === "object" && depth !== null ? depth.downDepth : depth;
+    const upDepth = typeof depth === "object" && depth !== null ? depth.upDepth : depth;
+    const downDepth = typeof depth === "object" && depth !== null ? depth.downDepth : depth;
     const { down, up } = buildAdjacency(nodes, edges);
     const keep = new Set<string>();
     for (const fid of focusIds) {
@@ -824,6 +1091,40 @@ export function filterAndFocusGraph(
     edges = edges.filter((e) => keep.has(e.source) && keep.has(e.target));
   }
 
+  const edgeMode = filters.edgeMode ?? "strict";
+  const matchedSet = new Set(nodes.map((n) => n.id));
+  if (edgeMode === "boundary" && matchedSet.size > 0 && matchedSet.size < graph.nodes.length) {
+    const finalSet = new Set(matchedSet);
+    const MAX_BOUNDARY_STUBS = 80;
+    for (const e of graph.edges) {
+      if (boundaryIds.size >= MAX_BOUNDARY_STUBS) break;
+      if (e.source === e.target) continue;
+      if (matchedSet.has(e.target) && !matchedSet.has(e.source)) {
+        const sn = graph.nodes.find((x) => x.id === e.source);
+        if (sn && (filters.showCtes || sn.type !== "cte")) {
+          boundaryIds.add(e.source);
+          finalSet.add(e.source);
+        }
+      } else if (matchedSet.has(e.source) && !matchedSet.has(e.target)) {
+        const tn = graph.nodes.find((x) => x.id === e.target);
+        if (tn && (filters.showCtes || tn.type !== "cte")) {
+          boundaryIds.add(e.target);
+          finalSet.add(e.target);
+        }
+      }
+    }
+    if (boundaryIds.size > 0) {
+      nodes = graph.nodes.filter((n) => finalSet.has(n.id));
+      edges = graph.edges.filter((e) => finalSet.has(e.source) && finalSet.has(e.target));
+    }
+  } else if (edgeMode === "bridge" && focusIds.length === 0 && matchedSet.size > 1) {
+    const bridged = computeBridgedEdges(graph, matchedSet, edges);
+    bridgedEdgeCount = bridged.length;
+    if (bridged.length > 0) {
+      edges = [...edges, ...bridged];
+    }
+  }
+
   if (filters.hideOrphans) {
     const connected = new Set<string>();
     for (const e of edges) {
@@ -836,7 +1137,7 @@ export function filterAndFocusGraph(
     edges = edges.filter((e) => connected.has(e.source) && connected.has(e.target));
   }
 
-  return { nodes, edges };
+  return { nodes, edges, boundaryIds, bridgedEdgeCount, selectorResult };
 }
 
 export function computeHiddenNeighborCounts(
