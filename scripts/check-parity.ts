@@ -70,6 +70,10 @@ for (const { value: dialect } of DIALECT_OPTIONS) {
     const app = await wasmParseSqlText(sql, dialect, "regional_sales.sql");
     const python = parseWithCli(fixture, dialect);
     deepStrictEqual(signature(app), signature(python));
+    deepStrictEqual(
+      compareSnapshots(parseSnapshot(python), parseSnapshot(app)).map((c) => [c.node.id, c.details]),
+      [],
+    );
     deepStrictEqual([app.dialect, app.nodes.length, app.edges.length], [dialect, 4, 3]);
     for (const [from, to, source_column, target_column, transform] of [
       ["invoices", "regional_sales", "amount", "revenue", "aggregation"],

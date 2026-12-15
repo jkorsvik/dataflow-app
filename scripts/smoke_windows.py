@@ -29,7 +29,13 @@ def wait_for(window, label, check):
                 (control, " ".join(control.Name.split()))
                 for control, _ in ui.WalkControl(window)
             ]
-            names = [name for _, name in controls if name]
+            names = [
+                name
+                for control, name in controls
+                if name
+                and control.ControlType
+                in (ui.ControlType.ButtonControl, ui.ControlType.EditControl)
+            ]
             result = check(controls)
             if result:
                 return result
@@ -37,7 +43,7 @@ def wait_for(window, label, check):
             pass
         time.sleep(0.25)
     raise AssertionError(
-        f"Missing {label}. Visible controls: {' | '.join(names)[:450]}"
+        f"Missing {label}. Visible controls: {' | '.join(names)[-480:]}"
     )
 
 
@@ -62,16 +68,21 @@ def activate(control) -> None:
     invoke = control.GetPattern(ui.PatternId.InvokePattern)
     if invoke:
         invoke.Invoke()
+    elif expand := control.GetPattern(ui.PatternId.ExpandCollapsePattern):
+        expand.Expand()
     else:
         control.GetLegacyIAccessiblePattern().DoDefaultAction()
 
 
 def check_window(window) -> None:
     version = json.loads(Path("package.json").read_text(encoding="utf-8"))["version"]
+    # UI Automation can expose React's "v" and its version as two text runs.
     wait_for(
-        window, "version", lambda items: any(f"v{version}" in name for _, name in items)
+        window,
+        "version",
+        lambda items: any(name in (version, f"v{version}") for _, name in items),
     )
-    activate(button(window, "Trace gmv_usd"))
+    activate(button(window, r"Trace\s*gmv_usd"))
     notice(f"Found DataFlow v{version} and opened the Snowflake trace")
 
     def mappings(items):
@@ -79,14 +90,14 @@ def check_window(window) -> None:
             sum(
                 1
                 for control, name in items
-                if re.search(r"\b\d+ hops?\b", name)
+                if re.search(r"\d+\s*hops?", name)
                 and control.ControlType == ui.ControlType.ButtonControl
             )
             == 6
         )
 
     wait_for(window, "six trace mappings", mappings)
-    activate(button(window, r"Aggregation .*amount_usd.*gold\.fct_orders"))
+    activate(button(window, r"Aggregation.*amount_usd.*gold\.fct_orders"))
     wait_for(
         window,
         "SQL evidence",
@@ -113,7 +124,7 @@ def check_window(window) -> None:
     editor.GetPattern(ui.PatternId.ValuePattern).SetValue(sql)
     activate(button(window, "Explore lineage"))
     for name in ("orders", "sales"):
-        button(window, name + r" 1 column")
+        button(window, name + r"\s*1\s*column")
     notice(f"Installed DataFlow {version} passed WebView2, trace and SQL checks")
 
 

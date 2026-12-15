@@ -302,6 +302,37 @@ describe("sharing and restoring a graph", () => {
     expect(compareSnapshots(a, b)[0].details).toEqual(["id (NUMBER(10, 2) → DECIMAL(10, 3))"]);
   });
 
+  it("ignores PostgreSQL numeric spelling across engines but reports a changed precision or scale", () => {
+    const a = graph(["ordrer", "årsrapport"], [link("ordrer", "årsrapport")]);
+    a.nodes[0].columns![0].data_type = "DECIMAL(12, 2)";
+    const b = structuredClone(a);
+    const amount = b.nodes[0].columns![0];
+    amount.data_type = "NUMERIC(12,2)";
+    expect(compareSnapshots(a, b)).toEqual([]);
+    expect(compareSnapshots(structureOnlyGraph(a), b)).toEqual([]);
+    for (const type of ["NUMERIC(12,3)", "NUMERIC(14,2)", "NUMERIC(12)", "NUMERIC"]) {
+      amount.data_type = type;
+      expect(compareSnapshots(a, b).map((c) => c.kind)).toEqual(["modified", "downstream"]);
+    }
+    amount.data_type = "NUMBER(12,2)";
+    expect(compareSnapshots(a, b)[0].kind).toBe("modified");
+    amount.data_type = "NUMERIC(12,2)";
+    b.nodes[0].definition = "CREATE TABLE ordrer (id NUMERIC(12,2))";
+    expect(compareSnapshots(a, b)[0].details).toEqual(["Definition changed"]);
+  });
+
+  it("keeps dialect-specific and user-defined types distinct", () => {
+    const a = graph(["one"], []);
+    a.nodes[0].columns![0].data_type = "DECIMAL(12,2)";
+    const b = structuredClone(a);
+    b.nodes[0].columns![0].data_type = "NUMERIC(12,2)";
+    b.dialect = "sqlite";
+    expect(compareSnapshots(a, b)[0].kind).toBe("modified");
+    b.dialect = "postgres";
+    b.nodes[0].columns![0].data_type = "app.NUMERIC(12,2)";
+    expect(compareSnapshots(a, b)[0].kind).toBe("modified");
+  });
+
   it("accepts literal SQL and named dbt owners in global search", () => {
     const g = graph(["orders"], []);
     g.nodes[0].metadata.owner = { name: "Risk operations" };

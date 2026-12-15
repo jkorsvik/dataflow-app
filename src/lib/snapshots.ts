@@ -1,4 +1,4 @@
-import { DIALECT_OPTIONS, type DataFlowGraph, type GraphNode } from "../types/graph";
+import { DIALECT_OPTIONS, type DataFlowGraph, type Dialect, type GraphNode } from "../types/graph";
 import {
   buildAdjacency,
   computeGraphStats,
@@ -215,19 +215,26 @@ function incoming(graph: DataFlowGraph) {
   return index;
 }
 
-/** SQLGlot and sqlparser spell these Snowflake aliases differently. Keep
- * precision, scale and other dialects intact, and compare source SQL separately. */
-function comparableType(type: string, snowflake: boolean) {
-  if (!snowflake) return type;
-  return type
-    .replace(/^(?:NUMBER|NUMERIC)(?=\(|$)/i, "DECIMAL")
-    .replace(/^TIMESTAMP_?(NTZ|LTZ|TZ)(?=\(|$)/i, "TIMESTAMP$1");
+/** Compare known parser spellings without rewriting displayed types or DDL.
+ * A length, precision or scale change must still reach the impact report. */
+function comparableType(type: string, dialect?: Dialect) {
+  if (!dialect || dialect === "dbt" || dialect === "denodo") return type;
+  if (/^(DECIMAL|NUMERIC|NUMBER)(?:\s*\(\s*\d+\s*(?:,\s*\d+\s*)?\))?$/i.test(type)) {
+    if (/^NUMBER/i.test(type) && dialect !== "snowflake") return type;
+    const compact = type.toUpperCase().replace(/\s/g, "");
+    return dialect === "snowflake" || dialect === "postgres"
+      ? compact.replace(/^(NUMBER|NUMERIC)/, "DECIMAL")
+      : compact;
+  }
+  return dialect === "snowflake"
+    ? type.replace(/^TIMESTAMP_?(NTZ|LTZ|TZ)(?=\(|$)/i, "TIMESTAMP$1")
+    : type;
 }
 
 function compareNode(
   before: GraphNode,
   after: GraphNode,
-  snowflake: boolean,
+  dialect: Dialect | undefined,
   oldInputs = new Map<string, string>(),
   newInputs = new Map<string, string>(),
 ) {
@@ -252,7 +259,7 @@ function compareNode(
     if (!prev) details.push("Added column " + name);
     else if (!next) details.push("Removed column " + name);
     else {
-      if (comparableType(prev.data_type, snowflake) !== comparableType(next.data_type, snowflake)) {
+      if (comparableType(prev.data_type, dialect) !== comparableType(next.data_type, dialect)) {
         details.push(
           name + " (" + (prev.data_type || "unknown") + " → " + (next.data_type || "unknown") + ")",
         );
@@ -310,7 +317,7 @@ export function compareSnapshots(baseline: DataFlowGraph, current: DataFlowGraph
     const diff = compareNode(
       a,
       b,
-      baseline.dialect === "snowflake" && current.dialect === "snowflake",
+      baseline.dialect === current.dialect ? current.dialect : undefined,
       oldInputs.get(id),
       newInputs.get(id),
     );
