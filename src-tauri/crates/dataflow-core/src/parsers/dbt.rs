@@ -457,6 +457,14 @@ pub fn classify_dbt_layer(
 pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, String> {
     let manifest: Value =
         serde_json::from_str(content).map_err(|e| format!("Invalid dbt manifest JSON: {e}"))?;
+    for key in ["nodes", "sources", "metrics", "exposures", "semantic_models"] {
+        if manifest.get(key).is_some_and(|item| !item.is_object()) {
+            return Err(format!("Expected an object for {key} in the dbt manifest."));
+        }
+    }
+    if manifest.get("nodes").is_none() && manifest.get("sources").is_none() {
+        return Err("No dbt nodes or sources in this manifest.".to_string());
+    }
     let mut nodes: BTreeMap<String, Node> = BTreeMap::new();
     let mut edges: BTreeMap<(String, String, EdgeKind), Vec<ColumnMapping>> = BTreeMap::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -857,12 +865,12 @@ fn target_model_identity(source: &str, default_project: &str) -> (String, String
     {
         return ("model.dbt_model".to_string(), "dbt_model".to_string());
     }
-    let stem = trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(trimmed)
-        .strip_suffix(".sql")
-        .unwrap_or(trimmed);
+    // Source names may come from a different OS. Never put a parent path in a model ID.
+    let filename = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let stem = filename
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("sql"))
+        .map_or(filename, |(stem, _)| stem);
     let label = stem.to_string();
     let id = if default_project.is_empty() || default_project == "dbt" {
         format!("model.{stem}")
@@ -990,27 +998,76 @@ fn parse_dbt_sql_with_context(
 
 #[cfg(feature = "fs")]
 pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
-    use crate::graph::merge_graphs;
+    use crate::{graph::merge_graphs, source_text::read_source};
 
+    let root = dir.canonicalize().map_err(|e| e.to_string())?;
+    let mut warnings = Vec::new();
     let manifest_path = dir.join("target").join("manifest.json");
     if manifest_path.is_file() {
-        let content = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("Failed to read {}: {e}", manifest_path.display()))?;
-        return parse_dbt_manifest(&content, &manifest_path.to_string_lossy());
+        let manifest = if manifest_path
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(&root))
+        {
+            read_source(&manifest_path)
+                .and_then(|content| parse_dbt_manifest(&content, &manifest_path.to_string_lossy()))
+        } else {
+            Err("Manifest is outside the selected project.".to_string())
+        };
+        match manifest {
+            Ok(graph) => return Ok(graph),
+            Err(err) => warnings.push(format!(
+                "Could not load target/manifest.json. Scanning project files instead. {err}"
+            )),
+        }
     }
 
-    let mut project_name = "dbt".to_string();
-    let proj_yml = dir.join("dbt_project.yml");
-    if proj_yml.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&proj_yml) {
-            if let Ok(doc) = serde_saphyr::from_str::<Value>(&raw) {
-                let n = json_str(&doc, "name");
-                if !n.is_empty() {
-                    project_name = n;
+    let project_file = dir.join("dbt_project.yml");
+    let config = if project_file.is_file() {
+        if !project_file
+            .canonicalize()
+            .is_ok_and(|p| p.starts_with(&root))
+        {
+            return Err("dbt_project.yml is outside the selected project.".to_string());
+        }
+        let raw = read_source(&project_file)?;
+        serde_saphyr::from_str::<Value>(&raw)
+            .map_err(|_| "Could not parse dbt_project.yml. Check its YAML syntax.".to_string())?
+    } else {
+        Value::Null
+    };
+    let mut project_name = json_str(&config, "name");
+    if project_name.is_empty() {
+        project_name = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("dbt")
+            .to_string();
+    }
+
+    let mut folders = |key: &str, default: &str| -> Result<Vec<std::path::PathBuf>, String> {
+        let Some(paths) = config.get(key) else {
+            return Ok(vec![default.into()]);
+        };
+        let error = || format!("Expected a list of folders for {key} in dbt_project.yml.");
+        let mut result = Vec::new();
+        for path in paths.as_array().ok_or_else(error)? {
+            let name = path.as_str().ok_or_else(error)?;
+            let path = dir.join(name);
+            if path.is_dir() {
+                let resolved = path.canonicalize().map_err(|e| e.to_string())?;
+                match resolved.strip_prefix(&root) {
+                    Ok(rel) => result.push(rel.to_path_buf()),
+                    Err(_) => warnings.push(format!(
+                        "Skipped {key} folder outside the selected project: {name}"
+                    )),
                 }
             }
         }
-    }
+        Ok(result)
+    };
+    let models = folders("model-paths", "models")?;
+    let seeds = folders("seed-paths", "seeds")?;
+    let snapshots = folders("snapshot-paths", "snapshots")?;
 
     let mut extra_nodes: BTreeMap<String, Node> = BTreeMap::new();
     let mut extra_edges: Vec<Edge> = Vec::new();
@@ -1018,26 +1075,35 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
     let mut sql_files = Vec::new();
     let mut seed_files = Vec::new();
 
-    for entry in walkdir::WalkDir::new(dir).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(dir).into_iter().filter_entry(|e| {
+        e.depth() == 0 || !matches!(e.file_name().to_str(), Some("target" | "dbt_packages"))
+    }) {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                warnings.push(error.to_string());
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
         let p = entry.path();
         let rel = p.strip_prefix(dir).unwrap_or(p);
-        if rel.starts_with("target") || rel.starts_with("dbt_packages") {
-            continue;
-        }
+        let in_models = models.iter().any(|m| rel.starts_with(m));
+        let in_seeds = seeds.iter().any(|m| rel.starts_with(m));
+        let in_snapshots = snapshots.iter().any(|m| rel.starts_with(m));
         let ext = p
             .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         match ext.as_str() {
-            "yml" | "yaml" => yml_files.push(p.to_path_buf()),
-            "sql" if rel.starts_with("models") || rel.starts_with("snapshots") => {
-                sql_files.push(p.to_path_buf())
+            "yml" | "yaml" if in_models || in_seeds || in_snapshots => {
+                yml_files.push(p.to_path_buf())
             }
-            "csv" if rel.starts_with("seeds") => seed_files.push(p.to_path_buf()),
+            "sql" if in_models || in_snapshots => sql_files.push((p.to_path_buf(), in_snapshots)),
+            "csv" if in_seeds => seed_files.push(p.to_path_buf()),
             _ => {}
         }
     }
@@ -1046,15 +1112,21 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
     seed_files.sort();
 
     for sf in &seed_files {
-        let Ok(raw) = std::fs::read_to_string(sf) else {
-            continue;
+        let raw = match read_source(sf) {
+            Ok(content) => content,
+            Err(err) => {
+                warnings.push(err);
+                continue;
+            }
         };
-        let stem = sf
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("seed");
+        let stem = sf.file_stem().and_then(|s| s.to_str()).unwrap_or("seed");
         let uid = format!("seed.{project_name}.{stem}");
-        let mut nd = Node::new(uid.clone(), stem.to_string(), uid.clone(), NodeType::DbtSeed);
+        let mut nd = Node::new(
+            uid.clone(),
+            stem.to_string(),
+            uid.clone(),
+            NodeType::DbtSeed,
+        );
         if let Some(header) = raw.lines().next() {
             nd.columns = header
                 .split(',')
@@ -1066,15 +1138,21 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 })
                 .collect();
         }
-        nd.metadata.insert("layer".into(), Value::String("seed".into()));
+        nd.metadata
+            .insert("layer".into(), Value::String("seed".into()));
         extra_nodes.insert(uid, nd);
     }
 
     for yf in &yml_files {
-        let Ok(raw) = std::fs::read_to_string(yf) else {
-            continue;
+        let raw = match read_source(yf) {
+            Ok(content) => content,
+            Err(err) => {
+                warnings.push(err);
+                continue;
+            }
         };
         let Ok(doc) = serde_saphyr::from_str::<Value>(&raw) else {
+            warnings.push(format!("Could not parse YAML in {}.", yf.display()));
             continue;
         };
         if let Some(sources) = doc.get("sources").and_then(|s| s.as_array()) {
@@ -1082,7 +1160,11 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 let sname = json_str(src, "name");
                 let schema = {
                     let s = json_str(src, "schema");
-                    if s.is_empty() { sname.clone() } else { s }
+                    if s.is_empty() {
+                        sname.clone()
+                    } else {
+                        s
+                    }
                 };
                 let db = json_str(src, "database");
                 if let Some(tables) = src.get("tables").and_then(|t| t.as_array()) {
@@ -1167,12 +1249,8 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                     continue;
                 }
                 let uid = format!("semantic_model.{project_name}.{smname}");
-                let mut nd = Node::new(
-                    uid.clone(),
-                    smname,
-                    uid.clone(),
-                    NodeType::DbtSemanticModel,
-                );
+                let mut nd =
+                    Node::new(uid.clone(), smname, uid.clone(), NodeType::DbtSemanticModel);
                 nd.description = json_str(sm, "description");
                 nd.metadata
                     .insert("layer".into(), Value::String("semantic".into()));
@@ -1257,49 +1335,70 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
         dialect: Dialect::Dbt,
         nodes: extra_nodes.into_values().collect(),
         edges: extra_edges,
-        warnings: Vec::new(),
+        warnings,
         stats: GraphStats::default(),
     };
     base_graph.stats = compute_stats(&base_graph);
 
-    for sf in sql_files {
-        let Ok(raw) = std::fs::read_to_string(&sf) else {
-            continue;
+    for (sf, is_snapshot) in sql_files {
+        let raw = match read_source(&sf) {
+            Ok(content) => content,
+            Err(err) => {
+                base_graph.warnings.push(err);
+                continue;
+            }
         };
         let rel = sf.strip_prefix(dir).unwrap_or(&sf).to_string_lossy();
-        let ntype = if rel.starts_with("snapshots") {
+        let ntype = if is_snapshot {
             NodeType::DbtSnapshot
         } else {
             NodeType::DbtModel
         };
-        if let Ok(mut g) = parse_dbt_sql_with_context(&raw, &sf.to_string_lossy(), &project_name, ntype, &known_cols) {
-            let folder = Path::new(&*rel)
-                .parent()
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .filter(|f| !f.is_empty() && f != ".")
-                .unwrap_or_default();
-            if !folder.is_empty() {
-                let target_id = format!(
-                    "{}.{project_name}.{}",
-                    if ntype == NodeType::DbtSnapshot {
-                        "snapshot"
-                    } else {
-                        "model"
-                    },
-                    sf.file_stem().and_then(|s| s.to_str()).unwrap_or("")
-                );
-                for nd in &mut g.nodes {
-                    if nd.id == target_id && nd.folder.is_empty() {
-                        nd.folder = folder.clone();
+        match parse_dbt_sql_with_context(
+            &raw,
+            &sf.to_string_lossy(),
+            &project_name,
+            ntype,
+            &known_cols,
+        ) {
+            Err(err) => base_graph.warnings.push(format!("{rel}: {err}")),
+            Ok(mut g) => {
+                let folder = Path::new(&*rel)
+                    .parent()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .filter(|f| !f.is_empty() && f != ".")
+                    .unwrap_or_default();
+                if !folder.is_empty() {
+                    let target_id = format!(
+                        "{}.{project_name}.{}",
+                        if ntype == NodeType::DbtSnapshot {
+                            "snapshot"
+                        } else {
+                            "model"
+                        },
+                        sf.file_stem().and_then(|s| s.to_str()).unwrap_or("")
+                    );
+                    for nd in &mut g.nodes {
+                        if nd.id == target_id && nd.folder.is_empty() {
+                            nd.folder = folder.clone();
+                        }
                     }
                 }
+                base_graph = merge_graphs(base_graph, g);
             }
-            base_graph = merge_graphs(base_graph, g);
         }
     }
 
     if base_graph.nodes.is_empty() {
-        return Err(format!("No dbt models, sources, or seeds found in {}", dir.display()));
+        let hint = base_graph
+            .warnings
+            .first()
+            .map(String::as_str)
+            .unwrap_or("");
+        return Err(format!(
+            "No dbt models, sources, or seeds found in {}. {hint}",
+            dir.display()
+        ));
     }
     for nd in &mut base_graph.nodes {
         let mat = nd

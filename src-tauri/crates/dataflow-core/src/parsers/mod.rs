@@ -6,20 +6,27 @@ use crate::dialect::{detect_dialect, is_dbt_manifest};
 use crate::models::{DataFlowGraph, Dialect};
 use std::path::Path;
 
-pub fn parse_content(content: &str, dialect: Dialect, source_name: &str) -> Result<DataFlowGraph, String> {
+pub fn parse_content(
+    content: &str,
+    dialect: Dialect,
+    source_name: &str,
+) -> Result<DataFlowGraph, String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     if content.trim().is_empty() {
         return Err("Input SQL/VQL/dbt content is empty.".to_string());
     }
     let trimmed = content.trim_start();
-    if trimmed.starts_with('{') {
-        if let Ok(graph) = serde_json::from_str::<DataFlowGraph>(content) {
-            if matches!(graph.version.as_str(), "2.0" | "2.1") {
-                return Ok(graph);
-            }
-        }
+    // Avoid classifying a Jinja dbt model as JSON.
+    let json_file = source_name.to_ascii_lowercase().ends_with(".json");
+    if json_file
+        || trimmed
+            .strip_prefix('{')
+            .is_some_and(|s| s.trim_start().starts_with('"'))
+    {
         if is_dbt_manifest(content) {
             return dbt::parse_dbt_manifest(content, source_name);
         }
+        return parse_snapshot(content);
     }
 
     let resolved = if dialect == Dialect::Auto {
@@ -42,13 +49,43 @@ pub fn parse_content(content: &str, dialect: Dialect, source_name: &str) -> Resu
     }
 }
 
+fn parse_snapshot(content: &str) -> Result<DataFlowGraph, String> {
+    let mut graph: DataFlowGraph = serde_json::from_str(content)
+        .map_err(|_| "Choose a valid DataFlow graph or dbt manifest JSON file.".to_string())?;
+    if !matches!(graph.version.as_str(), "2.0" | "2.1") {
+        return Err("Choose a DataFlow graph using schema 2.0 or 2.1.".to_string());
+    }
+    let mut ids = std::collections::HashSet::new();
+    for node in &graph.nodes {
+        if node.id.trim().is_empty() || !ids.insert(&node.id) {
+            return Err("The graph contains a missing or duplicate object ID.".to_string());
+        }
+        if node.columns.iter().any(|c| c.name.trim().is_empty()) {
+            return Err("The graph contains an invalid column.".to_string());
+        }
+    }
+    for edge in &graph.edges {
+        if !ids.contains(&edge.source)
+            || !ids.contains(&edge.target)
+            || edge.column_lineage.iter().any(|m| {
+                m.source_column.trim().is_empty()
+                    || m.target_column.trim().is_empty()
+                    || m.transform.trim().is_empty()
+            })
+        {
+            return Err("The graph contains an invalid link or column mapping.".to_string());
+        }
+    }
+    graph.stats = crate::graph::compute_stats(&graph);
+    Ok(graph)
+}
+
 #[cfg(feature = "fs")]
 pub fn parse_file(path: &Path, dialect: Dialect) -> Result<DataFlowGraph, String> {
     if !path.is_file() {
         return Err(format!("File not found: {}", path.display()));
     }
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let content = crate::source_text::read_source(path)?;
     let source = path.to_string_lossy().to_string();
     parse_content(&content, dialect, &source)
 }
@@ -68,9 +105,10 @@ pub fn parse_directory(dir: &Path, dialect: Dialect) -> Result<DataFlowGraph, St
         return dbt::parse_dbt_project(dir);
     }
 
+    let mut skipped = Vec::new();
     let mut files: Vec<_> = walkdir::WalkDir::new(dir)
         .into_iter()
-        .flatten()
+        .filter_map(|entry| entry.map_err(|e| skipped.push(e.to_string())).ok())
         .filter(|e| e.file_type().is_file())
         .filter_map(|e| {
             let p = e.path().to_path_buf();
@@ -101,17 +139,20 @@ pub fn parse_directory(dir: &Path, dialect: Dialect) -> Result<DataFlowGraph, St
                 });
             }
             Err(err) => {
-                if let Some(m) = &mut merged {
-                    let fname = f.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-                    m.warnings.push(format!("{fname}: {err}"));
-                }
+                let name = f.strip_prefix(dir).unwrap_or(&f);
+                skipped.push(format!("{}: {err}", name.display()));
             }
         }
     }
 
     let mut result = merged.ok_or_else(|| {
-        format!("No valid SQL/VQL statements parsed from {}", dir.display())
+        format!(
+            "No valid SQL/VQL statements parsed from {}. {}",
+            dir.display(),
+            skipped.first().map(String::as_str).unwrap_or("")
+        )
     })?;
+    result.warnings.extend(skipped);
     result.source = dir.to_string_lossy().to_string();
     Ok(result)
 }

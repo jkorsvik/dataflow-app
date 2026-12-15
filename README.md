@@ -19,9 +19,13 @@ The home screen displays the app version. For this candidate it should read **v1
 
 If you have a previous build, export important work as Graph JSON and use a VM or another PC for isolation. The MSI installs for the whole machine. Both formats retain the existing application identifier and can replace a previous installation. Uninstall this candidate before moving to the final release. To test without installing anything, open **DataFlow.html** from **DataFlow-portable**.
 
-CI installs the EXE and MSI on separate Windows runners. Each check uses Windows UI Automation to launch the installed app, trace a field in WebView2 and parse pasted SQL. Edge opens the portable HTML and an exported report directly from disk with the browser context offline. Check that all jobs pass before using the installers. Browser CI builds and tests the portable file before the Edge and Linux desktop jobs run independently. Manual release runs build artifacts only. Tag pushes must match the manifest versions and pass verification before creating a new release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
+CI exercises a clean install and an upgrade from the published 1.1.0 build for each installer format on separate Windows runners. Each path checks the registered version and installed binary, uses Windows UI Automation to trace a field in WebView2 and parse pasted SQL, then checks removal. It uses an isolated WebView profile. These checks do not cover migration of a personal profile. Edge opens the portable HTML and an exported report directly from disk with the browser context offline.
+
+Manual [desktop release runs](https://github.com/jkorsvik/dataflow-app/actions/workflows/release.yml) build test artifacts and a SHA-256 manifest. They do not publish. In addition to Windows, they check Linux packages on x64 and ARM64 and macOS bundles on Intel and Apple silicon. Wait for all checks and match your file against `SHA256SUMS.txt` from the same run. Tag pushes must match the manifest versions and pass verification before creating a release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
 
 ## Open your own project
+
+Save text as UTF-8 or UTF-16 with a byte order mark. Windows SQL Server scripts saved as Unicode are supported. Desktop folder scans report skipped files and read dbt model, seed and snapshot directories within the selected project. Check the warnings if a project falls back from a damaged dbt manifest to source files. Importing Graph JSON validates links and recalculates counts and cycles.
 
 The 13 SQL dialect choices are PostgreSQL, Snowflake, Redshift, BigQuery, DuckDB, Spark / Databricks, ClickHouse, Trino / Presto, MySQL, T-SQL, Oracle, SQLite and ANSI SQL. Denodo VQL and dbt have separate parsing modes. Auto detection is a starting point. Select the dialect explicitly if the result looks wrong.
 

@@ -13,7 +13,9 @@ TYPES = {"exe": b"NSS", "msi": b"MSI", "deb": b"DEB", "rpm": b"RPM", "AppImage":
 def expected_hash(binary: bytes, package: str) -> str:
     if binary.count(MARKER) != 1:
         raise ValueError("Expected exactly one Tauri bundle marker in the build")
-    return hashlib.sha256(binary.replace(MARKER, MARKER[:-3] + TYPES[package], 1)).hexdigest()
+    return hashlib.sha256(
+        binary.replace(MARKER, MARKER[:-3] + TYPES[package], 1)
+    ).hexdigest()
 
 
 if __name__ == "__main__":

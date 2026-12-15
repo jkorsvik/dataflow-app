@@ -81,7 +81,7 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
             #[cfg(feature = "fs")]
             {
                 if let Some(p) = path {
-                    owned_head = std::fs::read_to_string(p).unwrap_or_default();
+                    owned_head = crate::source_text::read_source(p).unwrap_or_default();
                     &owned_head
                 } else {
                     ""

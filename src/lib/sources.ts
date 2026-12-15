@@ -18,6 +18,27 @@ export const SOURCE_EXTENSIONS = [
 ];
 export const SOURCE_ACCEPT = SOURCE_EXTENSIONS.map((ext) => "." + ext).join(",");
 
+/** Use the byte order mark emitted by Windows tools. Decoding with replacement
+ * can turn two distinct identifiers into the same name. */
+export async function readSourceFile(file: Blob): Promise<string> {
+  const data = new Uint8Array(await file.arrayBuffer());
+  const encoding =
+    data[0] === 0xff && data[1] === 0xfe
+      ? "utf-16le"
+      : data[0] === 0xfe && data[1] === 0xff
+        ? "utf-16be"
+        : "utf-8";
+  let text: string;
+  try {
+    text = new TextDecoder(encoding, { fatal: true }).decode(data);
+  } catch {
+    throw new Error("Could not decode this file. Save it as UTF-8 or UTF-16 with a byte order mark.");
+  }
+  if (text.includes("\0"))
+    throw new Error("Choose a text file saved as UTF-8 or UTF-16 with a byte order mark.");
+  return text.replace(/\r\n?/g, "\n");
+}
+
 type SourceParser = (text: string, dialect: Dialect, name: string) => Promise<DataFlowGraph>;
 
 /** Open and Compare should accept the same sources. A downloaded viewer has

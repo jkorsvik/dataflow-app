@@ -12,7 +12,7 @@ import {
 import type { DataFlowGraph, Dialect } from "../types/graph";
 import type { Workspace } from "../lib/workspaces";
 import { changesCsv, compareSnapshots, usesStructureOnly, type ChangeKind } from "../lib/snapshots";
-import { readGraphSource, SOURCE_ACCEPT } from "../lib/sources";
+import { readGraphSource, readSourceFile, SOURCE_ACCEPT } from "../lib/sources";
 import { diffSql } from "../lib/sqlDiff";
 import { Definition, Dialog, ObjectIcon } from "./Primitives";
 
@@ -84,7 +84,7 @@ export function CompareDialog({ current, name, open, saved, onClose, onSave, onS
     setBusy(true);
     try {
       const { graph, snapshot } = await readGraphSource(
-        await file.text(),
+        await readSourceFile(file),
         file.name,
         current.dialect,
         onParse,

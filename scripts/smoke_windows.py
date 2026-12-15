@@ -83,7 +83,7 @@ def check_window(window) -> None:
         lambda items: any(name in (version, f"v{version}") for _, name in items),
     )
     activate(button(window, r"Trace\s*gmv_usd"))
-    notice(f"Found DataFlow v{version} and opened the Snowflake trace")
+    print(f"Found DataFlow v{version} and opened the Snowflake trace", flush=True)
 
     def mappings(items):
         return (
@@ -145,7 +145,7 @@ def check_app(exe: Path, profile: Path) -> None:
             raise RuntimeError(
                 f"No installed DataFlow window. Exit code = {app.poll()}"
             )
-        notice("Found the installed application window")
+        print("Found the installed application window", flush=True)
         check_window(window)
     finally:
         if app.poll() is None:

@@ -16,7 +16,7 @@ import { compareSnapshots, parseSnapshot, structureOnlyGraph, usesStructureOnly 
 import { computeSchemaCoupling, computeArchitectureMatrix } from "../architectureMetrics";
 import { isSelectorSyntax } from "../selectors";
 import { restoreWorkspace } from "../workspaces";
-import { readGraphSource } from "../sources";
+import { readGraphSource, readSourceFile } from "../sources";
 import { pngScale } from "../../canvas/svgExport";
 
 const field = (name: string) => ({ name, data_type: "INT", description: "", is_pk: false, is_fk: false });
@@ -172,6 +172,22 @@ describe("local snapshot comparison", () => {
     expect(parsed.stats.roots).toEqual(["A"]);
     expect(parsed.edges[0]).toMatchObject({ kind: "dependency", column_lineage: [] });
     expect(() => parseSnapshot({ ...legacy, nodes: legacy.nodes.slice(1) })).toThrow(/link/);
+  });
+  it("opens UTF-8 and Windows UTF-16 text without changing non-ASCII field names", async () => {
+    const text = "Beløp 💶\r\n";
+    for (const encoding of ["utf-8", "utf-16le", "utf-16be"]) {
+      const bytes = new Uint8Array(text.length * 2 + 2);
+      const view = new DataView(bytes.buffer);
+      for (let i = 0; i <= text.length; i++)
+        view.setUint16(i * 2, i === 0 ? 0xfeff : text.charCodeAt(i - 1), encoding === "utf-16le");
+      const file = new Blob([encoding === "utf-8" ? "\ufeff" + text : bytes]);
+      expect(await readSourceFile(file)).toEqual("Beløp 💶\n");
+    }
+  });
+  it("rejects truncated, binary and ill-formed files instead of guessing identifiers", async () => {
+    for (const bytes of [[0xff], [0xff, 0xfe, 1], [0xfe, 0xff, 0xd8, 0], [65, 0, 66]]) {
+      await expect(readSourceFile(new Blob([new Uint8Array(bytes)]))).rejects.toThrow(/UTF-8.*UTF-16/);
+    }
   });
   it("distinguishes Jinja SQL, manifest JSON and saved graphs in both file pickers", async () => {
     const parsed: string[] = [];

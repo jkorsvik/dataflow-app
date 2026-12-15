@@ -6,7 +6,7 @@ import { PasteSqlModal } from "./components/PasteSqlModal";
 import { WelcomeView } from "./components/WelcomeView";
 import { readWorkspaces, workspaceId, writeWorkspaces, type Workspace } from "./lib/workspaces";
 import { parseSnapshot } from "./lib/snapshots";
-import { readGraphSource, SOURCE_ACCEPT } from "./lib/sources";
+import { readGraphSource, readSourceFile, SOURCE_ACCEPT } from "./lib/sources";
 import {
   exportHtml,
   exportMermaid,
@@ -114,7 +114,7 @@ export function App() {
 
   function openBrowserFile(file: File) {
     run(async () => {
-      const text = await file.text();
+      const text = await readSourceFile(file);
       const { graph, snapshot } = await readGraphSource(text, file.name, dialect, parseSqlText);
       load(graph, file.name, snapshot ? undefined : { kind: "text", value: text });
     });

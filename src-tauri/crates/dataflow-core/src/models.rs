@@ -337,11 +337,14 @@ pub struct GraphStats {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataFlowGraph {
     pub version: String,
+    #[serde(default)]
     pub source: String,
     pub dialect: Dialect,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
+    #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
     pub stats: GraphStats,
 }
 

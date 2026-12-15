@@ -524,15 +524,24 @@ def check_portable(browser, errors, *, from_file=False):
     page.get_by_title("DataFlow home").click()
     check_inputs(page, graph)
     page.get_by_title("DataFlow home").click()
+    upload(page, b"\xff\xfe\x01", "incomplete.sql", "#root input[type=file]")
+    expect(page.get_by_role("alert")).to_contain_text("UTF-16")
     upload(
         page,
-        b"CREATE TABLE src(x INT); CREATE VIEW dest AS SELECT x FROM src;",
+        "CREATE TABLE src(x INT); CREATE VIEW dest AS SELECT x FROM src;".encode(
+            "utf-16"
+        ),
         "sales.sql",
         "#root input[type=file]",
     )
     choose(page, "dest")
     report = export(page, "Standalone HTML", structure=False)
     assert [edge["source"] for edge in payload(report)["graph"]["edges"]] == ["src"]
+    button(page, "Compare snapshots").click()
+    baseline = json.dumps(payload(report)["graph"]).encode("utf-16-be")
+    upload(page, b"\xfe\xff" + baseline)
+    expect(page.locator("dialog")).to_contain_text("No changes found")
+    page.keyboard.press("Escape")
     if from_file:
         with tempfile.TemporaryDirectory(prefix="DataFlow Å ") as directory:
             path = Path(directory) / "Sales review.html"
