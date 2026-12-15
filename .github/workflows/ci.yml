@@ -21,6 +21,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.3.14"
+          no-cache: true
       - name: Verify release versions
         shell: bash
         run: |
@@ -32,13 +33,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+          package-manager-cache: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
           key: browser
@@ -78,6 +81,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.3.14"
+          no-cache: true
       - name: Install Tauri Linux dependencies
         timeout-minutes: 12
         run: |
@@ -89,7 +93,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: Build Linux application
@@ -104,6 +109,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    outputs:
+      binary_hash: ${{ steps.collect.outputs.binary_hash }}
     env:
       PYTHONUTF8: "1"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -114,8 +121,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.3.14"
+          no-cache: true
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -130,8 +139,11 @@ jobs:
         run: bun run tauri build --ci --bundles nsis,msi -- --locked
 
       - name: Collect the installers
+        id: collect
         shell: pwsh
         run: |
+          $binary = Get-FileHash src-tauri/target/release/dataflow.exe -Algorithm SHA256
+          "binary_hash=$($binary.Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $installer = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
           $msi = Get-Item src-tauri/target/release/bundle/msi/*.msi
           New-Item -ItemType Directory -Path installers
@@ -168,32 +180,12 @@ jobs:
           name: DataFlow-windows-x64
           path: installers
       - run: python -m pip install --require-hashes -r scripts/windows-test.txt
-      - name: Install on a fresh runner
+      - name: Test a clean install, an upgrade from 1.1.0 and both removals
         shell: pwsh
         env:
           PACKAGE: ${{ matrix.package }}
-        run: |
-          $installDir = Join-Path $env:RUNNER_TEMP "DataFlow-Test"
-          $installer = Get-Item "installers/*.$env:PACKAGE"
-          if ($env:PACKAGE -eq "exe") {
-            $install = Start-Process $installer.FullName -ArgumentList "/S", "/D=$installDir" -Wait -PassThru
-          } else {
-            $install = Start-Process msiexec.exe -ArgumentList "/i", $installer.FullName, "/qn", "/norestart", "INSTALLDIR=$installDir" -Wait -PassThru
-          }
-          if ($install.ExitCode -ne 0) {
-            Write-Output "::error::Installer returned $($install.ExitCode)"
-            exit 1
-          }
-          $exe = Join-Path $installDir "dataflow.exe"
-          if (!(Test-Path $exe -PathType Leaf)) {
-            Write-Output "::error::Application missing after installation"
-            exit 1
-          }
-          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          Write-Output "::notice title=Installed binary SHA-256::$hash"
-          "DATAFLOW_EXE=$exe" >> $env:GITHUB_ENV
-      - name: Exercise the installed desktop app in WebView2
-        run: python scripts/smoke_windows.py "$env:DATAFLOW_EXE"
+          BINARY_HASH: ${{ needs.windows.outputs.binary_hash }}
+        run: ./scripts/test_installers.ps1 -Package $env:PACKAGE -BinaryHash $env:BINARY_HASH
 
   edge:
     needs: browser
