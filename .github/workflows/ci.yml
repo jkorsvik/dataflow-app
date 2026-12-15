@@ -110,7 +110,8 @@ jobs:
   windows:
     runs-on: windows-latest
     outputs:
-      binary_hash: ${{ steps.collect.outputs.binary_hash }}
+      exe: ${{ steps.collect.outputs.exe }}
+      msi: ${{ steps.collect.outputs.msi }}
     env:
       PYTHONUTF8: "1"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -142,8 +143,8 @@ jobs:
         id: collect
         shell: pwsh
         run: |
-          $binary = Get-FileHash src-tauri/target/release/dataflow.exe -Algorithm SHA256
-          "binary_hash=$($binary.Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          python scripts/package_hashes.py src-tauri/target/release/dataflow.exe exe msi >> $env:GITHUB_OUTPUT
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installer = Get-Item src-tauri/target/release/bundle/nsis/*-setup.exe
           $msi = Get-Item src-tauri/target/release/bundle/msi/*.msi
           New-Item -ItemType Directory -Path installers
@@ -184,7 +185,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE: ${{ matrix.package }}
-          BINARY_HASH: ${{ needs.windows.outputs.binary_hash }}
+          BINARY_HASH: ${{ needs.windows.outputs[matrix.package] }}
         run: ./scripts/test_installers.ps1 -Package $env:PACKAGE -BinaryHash $env:BINARY_HASH
 
   edge:

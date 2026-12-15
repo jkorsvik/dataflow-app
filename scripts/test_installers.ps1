@@ -51,8 +51,8 @@ function Install-DataFlow([string]$Path, [string]$Expected) {
 
 function Test-DataFlow {
     $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $BinaryHash) { throw 'Installed executable differs from the release binary.' }
     Write-Output "::notice title=Installed binary SHA-256::$hash"
+    if ($hash -ne $BinaryHash) { throw "Installed executable differs from expected hash $BinaryHash." }
     python scripts/smoke_windows.py $exe
     if ($LASTEXITCODE -ne 0) { throw "Windows application check failed with $LASTEXITCODE" }
 }
