@@ -1,3 +1,4 @@
+import { resolveNodeLensColor } from "../lib/architectureMetrics";
 import {
   EDGE_KIND_META,
   getNodeDisplayMeta,
@@ -79,6 +80,8 @@ export function exportLayoutToSvg(
     "#f59e0b",
     "#93c5fd",
     "#38bdf8",
+    "#7c3aed",
+    "#a78bfa",
     ...Object.values(EDGE_KIND_META).map((m) => m.color),
     ...Object.values(TRANSFORM_COLORS),
   ]);
@@ -110,6 +113,7 @@ export function exportLayoutToSvg(
     const meta = EDGE_KIND_META[le.edge.kind] ?? EDGE_KIND_META.dependency;
     const pk = `${le.edge.source}\0${le.edge.target}`;
     const weight = le.weight ?? 1;
+    const isBridged = !!le.edge.bridged;
     const inPath = pathEdges.has(pk);
     const inTrace = traceEdgePairs.has(pk);
     const isUpEdge =
@@ -130,26 +134,36 @@ export function exportLayoutToSvg(
           ? "#06b6d4"
           : isDownEdge
             ? "#f59e0b"
-            : meta.color;
+            : isBridged
+              ? isDark
+                ? "#a78bfa"
+                : "#7c3aed"
+              : meta.color;
     const sw =
       weight > 1
         ? Math.min(7, 1.8 + Math.log2(weight) * 1.4)
-        : highlighted
-          ? 2.1
+        : highlighted || isBridged
+          ? 2
           : 1.35;
     const marker = `url(#arr_${col.replace(/[^a-zA-Z0-9]/g, "")})`;
-    const dash = meta.dash.length ? ` stroke-dasharray="${meta.dash.join(" ")}"` : "";
+    const dash = isBridged
+      ? ` stroke-dasharray="7 5"`
+      : meta.dash.length
+        ? ` stroke-dasharray="${meta.dash.join(" ")}"`
+        : "";
     const dAttr = edgeToSvgPath(le);
     out.push(
-      `<path d="${dAttr}" fill="none" stroke="${col}" stroke-width="${sw}" opacity="${dimmed ? 0.08 : highlighted ? 0.94 : baseOpacity}"${dash} marker-end="${marker}"/>`,
+      `<path d="${dAttr}" fill="none" stroke="${col}" stroke-width="${sw}" opacity="${dimmed ? 0.08 : highlighted ? 0.94 : isBridged ? 0.84 : baseOpacity}"${dash} marker-end="${marker}"/>`,
     );
-    if (weight > 1 && !dimmed) {
+    if ((weight > 1 || isBridged) && !dimmed) {
       const mid = getEdgeMidpoint(le);
+      const pillTxt = weight > 1 ? String(weight) : `⇢ ${le.edge.bridged!.hops}h`;
+      const pw = Math.max(24, pillTxt.length * 7 + 10);
       out.push(
-        `<rect x="${mid.x - 12}" y="${mid.y - 9}" width="24" height="18" rx="9" fill="${pal.cardElevated}" stroke="${col}" stroke-width="1.1"/>`,
+        `<rect x="${mid.x - pw / 2}" y="${mid.y - 9}" width="${pw}" height="18" rx="9" fill="${pal.cardElevated}" stroke="${col}" stroke-width="1.1"/>`,
       );
       out.push(
-        `<text x="${mid.x}" y="${mid.y + 3.5}" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace,monospace" fill="${pal.text}">${weight}</text>`,
+        `<text x="${mid.x}" y="${mid.y + 3.5}" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace,monospace" fill="${pal.text}">${escXml(pillTxt)}</text>`,
       );
     }
   }
@@ -158,32 +172,50 @@ export function exportLayoutToSvg(
   for (const ln of layout.nodes) {
     const { node } = ln;
     const { classMeta, matMeta } = getNodeDisplayMeta(node);
-    const accent = ln.clusterAccent ?? classMeta.accent;
+    const lens = state.colorLens;
+    const accent =
+      ln.isCluster && (!lens || lens === "layer" || lens === "materialization")
+        ? (ln.clusterAccent ?? classMeta.accent)
+        : lens && lens !== "layer"
+          ? resolveNodeLensColor(node, lens, state.blastRadiusMap, state.maxBlastRadius)
+          : (ln.clusterAccent ?? classMeta.accent);
     const isSel = selId === node.id;
     const isUp = !isSel && !!upIds?.has(node.id);
     const isDown = !isSel && !!downIds?.has(node.id);
+    const isBoundary = !!state.boundaryIds?.has(node.id);
     const active = anyTraceOrPath
       ? traceNodes.has(node.id) || pathNodes.has(node.id)
       : !hasSelectionLineage || isSel || isUp || isDown;
     const dimmed = anyActive && !active;
-    const stroke = isSel ? "#0ea5e9" : isUp ? "#06b6d4" : isDown ? "#f59e0b" : pal.cardBorder;
-    out.push(`<g opacity="${dimmed ? 0.2 : 1}">`);
+    const stroke = isSel
+      ? "#0ea5e9"
+      : isUp
+        ? "#06b6d4"
+        : isDown
+          ? "#f59e0b"
+          : isBoundary
+            ? accent
+            : pal.cardBorder;
+    out.push(`<g opacity="${dimmed ? 0.2 : isBoundary ? 0.68 : 1}">`);
     if (ln.isCluster) {
       out.push(
         `<rect x="${ln.x + 5}" y="${ln.y + 5}" width="${ln.width}" height="${ln.height}" rx="11" fill="${pal.pillBg}" stroke="${pal.cardBorder}" stroke-width="1"/>`,
       );
     }
+    const stubDash = isBoundary && !isSel ? ` stroke-dasharray="4 3"` : "";
     out.push(
-      `<rect x="${ln.x}" y="${ln.y}" width="${ln.width}" height="${ln.height}" rx="10" fill="${pal.cardBg}" stroke="${stroke}" stroke-width="${isSel ? 2.2 : 1.1}"/>`,
+      `<rect x="${ln.x}" y="${ln.y}" width="${ln.width}" height="${ln.height}" rx="10" fill="${pal.cardBg}" stroke="${stroke}" stroke-width="${isSel ? 2.2 : isBoundary ? 1.4 : 1.1}"${stubDash}/>`,
     );
     out.push(
       `<rect x="${ln.x}" y="${ln.y}" width="${ln.isCluster ? 5 : 4}" height="${ln.height}" rx="2" fill="${accent}"/>`,
     );
     const badgeLbl = ln.isCluster
       ? `CLUSTER · ${ln.clusterCount ?? ln.memberCount}`
-      : matMeta && matMeta.short !== classMeta.short
-        ? `${classMeta.short} · ${matMeta.short}`
-        : classMeta.short;
+      : isBoundary
+        ? `${classMeta.short} · STUB`
+        : matMeta && matMeta.short !== classMeta.short
+          ? `${classMeta.short} · ${matMeta.short}`
+          : classMeta.short;
     out.push(
       `<text x="${ln.x + 12}" y="${ln.y + 21}" font-size="9.5" font-weight="700" font-family="ui-monospace,monospace" fill="${accent}">${escXml(badgeLbl)}</text>`,
     );

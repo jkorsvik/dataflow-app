@@ -1,27 +1,53 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Search, X } from "lucide-react";
+import { Filter, Search, X } from "lucide-react";
 import { searchNodes } from "../lib/fuzzy";
 import { getNodeDisplayMeta } from "../lib/graphUtils";
-import type { GraphNode } from "../types/graph";
+import { evaluateSelector, isSelectorSyntax } from "../lib/selectors";
+import type { DataFlowGraph, GraphNode } from "../types/graph";
 
 interface SearchPaletteProps {
   open: boolean;
   nodes: GraphNode[];
+  graph?: DataFlowGraph;
   onClose: () => void;
   onSelectNode: (nodeId: string) => void;
+  onApplySelector?: (query: string) => void;
 }
 
 export const SearchPalette: React.FC<SearchPaletteProps> = ({
   open,
   nodes,
+  graph,
   onClose,
   onSelectNode,
+  onApplySelector,
 }) => {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const matches = useMemo(() => searchNodes(nodes, query, 30), [nodes, query]);
+  const selectorActive = useMemo(
+    () => Boolean(graph && query.trim() && isSelectorSyntax(query)),
+    [graph, query],
+  );
+
+  const selectorEval = useMemo(
+    () => (selectorActive && graph ? evaluateSelector(graph, query) : null),
+    [selectorActive, graph, query],
+  );
+
+  const matches = useMemo(() => {
+    if (selectorEval && selectorEval.valid) {
+      return nodes
+        .filter((n) => selectorEval.matchedIds.has(n.id))
+        .slice(0, 20)
+        .map((node) => ({ node, score: 1 }));
+    }
+    if (selectorEval && !selectorEval.valid) {
+      return [];
+    }
+    return searchNodes(nodes, query, 30);
+  }, [nodes, query, selectorEval]);
 
   useEffect(() => {
     if (open) {
@@ -33,13 +59,19 @@ export const SearchPalette: React.FC<SearchPaletteProps> = ({
   }, [open]);
 
   useEffect(() => {
-    setActiveIdx(0);
-  }, [query]);
+    setActiveIdx(selectorActive && onApplySelector ? -1 : 0);
+  }, [query, selectorActive, onApplySelector]);
 
   if (!open) return null;
 
   const choose = (node: GraphNode) => {
     onSelectNode(node.id);
+    onClose();
+  };
+
+  const applySelector = () => {
+    if (!onApplySelector || !selectorEval?.valid) return;
+    onApplySelector(query.trim());
     onClose();
   };
 
@@ -62,21 +94,37 @@ export const SearchPalette: React.FC<SearchPaletteProps> = ({
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") {
                 e.preventDefault();
-                setActiveIdx((i) => (matches.length ? (i + 1) % matches.length : 0));
+                setActiveIdx((i) => {
+                  if (!matches.length) return -1;
+                  if (i < 0) return 0;
+                  return (i + 1) % matches.length;
+                });
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
-                setActiveIdx((i) =>
-                  matches.length ? (i - 1 + matches.length) % matches.length : 0,
-                );
-              } else if (e.key === "Enter" && matches[activeIdx]) {
+                setActiveIdx((i) => {
+                  if (!matches.length) return -1;
+                  if (i <= 0) return selectorActive && onApplySelector ? -1 : matches.length - 1;
+                  return i - 1;
+                });
+              } else if (e.key === "Enter") {
                 e.preventDefault();
-                choose(matches[activeIdx].node);
+                if (
+                  (activeIdx === -1 || matches.length === 0) &&
+                  selectorEval?.valid &&
+                  onApplySelector
+                ) {
+                  applySelector();
+                } else if (matches[activeIdx]) {
+                  choose(matches[activeIdx].node);
+                } else if (selectorEval?.valid && onApplySelector) {
+                  applySelector();
+                }
               } else if (e.key === "Escape") {
                 e.preventDefault();
                 onClose();
               }
             }}
-            placeholder="Fuzzy search by name, schema, folder, or tag (supports _, -, ., @, space)..."
+            placeholder="Fuzzy search or selector (+model+1, schema:mart, owner:team)..."
             className="flex-1 bg-transparent text-sm text-[var(--df-text)] placeholder:text-[var(--df-text-subtle)] outline-none"
           />
           <button
@@ -88,14 +136,42 @@ export const SearchPalette: React.FC<SearchPaletteProps> = ({
           </button>
         </div>
 
+        {selectorEval && onApplySelector && (
+          <button
+            type="button"
+            disabled={!selectorEval.valid}
+            onClick={applySelector}
+            onMouseEnter={() => setActiveIdx(-1)}
+            className={`w-full px-4 py-2.5 text-left border-b border-[var(--df-border)] flex items-center justify-between gap-2 text-xs transition-colors ${
+              activeIdx === -1
+                ? "bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
+                : "bg-[var(--df-surface-2)] text-[var(--df-text)] hover:bg-[var(--df-accent-soft)]"
+            } disabled:opacity-60`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Filter className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate font-semibold">
+                Apply as Selector Filter: <code className="font-mono">{query.trim()}</code>
+              </span>
+            </span>
+            <span className="shrink-0 font-mono text-[11px]">
+              {selectorEval.valid
+                ? `${selectorEval.matchedIds.size} matches · ↵`
+                : selectorEval.error ?? "invalid"}
+            </span>
+          </button>
+        )}
+
         <div className="max-h-80 overflow-y-auto divide-y divide-[var(--df-border)]">
           {query.trim() === "" ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--df-text-subtle)]">
-              Type to search across {nodes.length} objects. Selecting a result reveals &amp; centers that node.
+              Type to search across {nodes.length} objects or enter dbt/facet selectors.
             </div>
           ) : matches.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--df-text-subtle)]">
-              No objects matched &quot;{query}&quot;
+              {selectorEval && !selectorEval.valid
+                ? selectorEval.error ?? "Invalid selector expression"
+                : `No objects matched "${query}"`}
             </div>
           ) : (
             matches.map(({ node }, idx) => {

@@ -1,3 +1,4 @@
+import { resolveNodeLensColor } from "../lib/architectureMetrics";
 import {
   EDGE_KIND_META,
   getNodeDisplayMeta,
@@ -5,6 +6,7 @@ import {
   TRANSFORM_COLORS,
 } from "../lib/graphUtils";
 import type {
+  ColorLens,
   ColumnTraceResult,
   GraphEdge,
   PathsBetweenResult,
@@ -37,6 +39,10 @@ export interface CanvasVisualState {
   upstreamIds?: Set<string>;
   downstreamIds?: Set<string>;
   hiddenNeighbors?: Map<string, { up: number; down: number }>;
+  colorLens?: ColorLens;
+  blastRadiusMap?: Map<string, number>;
+  maxBlastRadius?: number;
+  boundaryIds?: Set<string>;
 }
 
 export type HitTarget =
@@ -342,6 +348,7 @@ export function renderCanvasScene(
     width: number;
     alpha: number;
     showWeight: boolean;
+    pillLabel?: string;
   }[] = [];
 
   for (const le of layout.edges) {
@@ -351,6 +358,7 @@ export function renderCanvasScene(
     const pairKey = `${le.edge.source}\0${le.edge.target}`;
     const meta = EDGE_KIND_META[le.edge.kind] ?? EDGE_KIND_META.dependency;
     const weight = le.weight ?? 1;
+    const isBridged = !!le.edge.bridged;
     const inPath = pathEdgeSet.has(pairKey);
     const inTrace = traceEdgeNodePairs.has(pairKey);
     const isUpEdge =
@@ -372,19 +380,34 @@ export function renderCanvasScene(
             ? "#06b6d4"
             : isDownEdge
               ? "#f59e0b"
-              : isDark
-                ? "#93c5fd"
-                : meta.color;
+              : isBridged
+                ? isDark
+                  ? "#a78bfa"
+                  : "#7c3aed"
+                : isDark
+                  ? "#93c5fd"
+                  : meta.color;
       highlightEdges.push({
         le,
         color,
-        dash: meta.dash,
-        width: weight > 1 ? Math.min(7, 2.2 + Math.log2(weight) * 1.35) : 2.1,
+        dash: isBridged ? [7, 5] : meta.dash,
+        width: weight > 1 ? Math.min(7, 2.2 + Math.log2(weight) * 1.35) : isBridged ? 2.1 : 2.1,
         alpha: 0.95,
-        showWeight: weight > 1,
+        showWeight: weight > 1 || isBridged,
+        pillLabel: weight > 1 ? String(weight) : le.edge.bridged ? `⇢ ${le.edge.bridged.hops}h` : undefined,
       });
     } else if (anyHighlightActive) {
       dimmedEdges.push(le);
+    } else if (isBridged) {
+      highlightEdges.push({
+        le,
+        color: isDark ? "#a78bfa" : "#7c3aed",
+        dash: [7, 5],
+        width: 1.85,
+        alpha: 0.84,
+        showWeight: true,
+        pillLabel: `⇢ ${le.edge.bridged!.hops}h`,
+      });
     } else if (weight > 1) {
       highlightEdges.push({
         le,
@@ -393,6 +416,7 @@ export function renderCanvasScene(
         width: Math.min(7, 1.8 + Math.log2(weight) * 1.4),
         alpha: 0.78,
         showWeight: true,
+        pillLabel: String(weight),
       });
     } else {
       const bKey = `${meta.color}|${meta.dash.join(",")}`;
@@ -446,8 +470,9 @@ export function renderCanvasScene(
   }
 
   // Draw highlighted & weighted cluster pipes on top
+  const placedPills: { x: number; y: number; w: number; h: number }[] = [];
   for (const item of highlightEdges) {
-    const { le, color, dash, width, alpha, showWeight } = item;
+    const { le, color, dash, width, alpha, showWeight, pillLabel } = item;
     const meta = EDGE_KIND_META[le.edge.kind] ?? EDGE_KIND_META.dependency;
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -463,21 +488,32 @@ export function renderCanvasScene(
     const orig = getEdgeArrowOrigin(le);
     drawArrowhead(ctx, le.tx, le.ty, orig.x, orig.y, showWeight ? 8 : 7.5);
 
-    if (showWeight && viewport.scale >= 0.32) {
+    if (showWeight && (pillLabel || (le.weight ?? 1) > 1) && viewport.scale >= (le.edge.bridged ? 0.24 : 0.32)) {
       const mid = getEdgeMidpoint(le);
-      const lbl = String(le.weight ?? 1);
+      const lbl = pillLabel ?? String(le.weight ?? 1);
       ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
       const tw = Math.max(20, ctx.measureText(lbl).width + 10);
-      roundRectPath(ctx, mid.x - tw / 2, mid.y - 9, tw, 18, 9);
-      ctx.fillStyle = pal.cardElevated;
-      ctx.fill();
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-      ctx.fillStyle = pal.text;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(lbl, mid.x, mid.y + 0.5);
+      const px = mid.x - tw / 2;
+      const py = mid.y - 9;
+      const isFocusedEdge = Boolean(selId && (le.edge.source === selId || le.edge.target === selId));
+      const collides =
+        !isFocusedEdge &&
+        placedPills.some(
+          (p) => px - 2 < p.x + p.w && px + tw + 2 > p.x && py - 2 < p.y + p.h && py + 20 > p.y,
+        );
+      if (!collides) {
+        placedPills.push({ x: px - 2, y: py - 2, w: tw + 4, h: 22 });
+        roundRectPath(ctx, px, py, tw, 18, 9);
+        ctx.fillStyle = pal.cardElevated;
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.fillStyle = pal.text;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(lbl, mid.x, mid.y + 0.5);
+      }
     } else {
       const mapCount = le.edge.column_lineage?.length ?? 0;
       if (
@@ -627,16 +663,23 @@ function drawNodeCard(
 ): void {
   const { node } = ln;
   const { classMeta, matMeta } = getNodeDisplayMeta(node);
-  const accent = ln.clusterAccent ?? classMeta.accent;
+  const lens = state.colorLens;
+  const accent =
+    ln.isCluster && (!lens || lens === "layer" || lens === "materialization")
+      ? (ln.clusterAccent ?? classMeta.accent)
+      : lens && lens !== "layer"
+        ? resolveNodeLensColor(node, lens, state.blastRadiusMap, state.maxBlastRadius)
+        : (ln.clusterAccent ?? classMeta.accent);
   const isSelected = state.selectedId === node.id;
   const isHovered = state.hoveredId === node.id;
   const isDropped = state.droppedIds.has(node.id);
   const isCycle = state.highlightCycles && state.cycleIds.has(node.id);
+  const isBoundary = !!state.boundaryIds?.has(node.id);
   const isMainDb =
     Boolean(state.mainDb) && (node.database === state.mainDb || node.schema === state.mainDb);
 
   ctx.save();
-  ctx.globalAlpha = isDimmed ? 0.18 : 1;
+  ctx.globalAlpha = isDimmed ? 0.18 : isBoundary ? 0.68 : 1;
 
   // Stacked backplate effect for collapsed cluster super-nodes
   if (ln.isCluster && scale >= 0.28) {
@@ -649,7 +692,7 @@ function drawNodeCard(
   }
 
   // Card Shadow (skipped at macro zoom or dimmed to reduce GPU blur work)
-  if (scale >= 0.45 && !isDimmed) {
+  if (scale >= 0.45 && !isDimmed && !isBoundary) {
     ctx.shadowColor = pal.shadow;
     ctx.shadowBlur = isSelected ? 18 : 10;
     ctx.shadowOffsetY = isSelected ? 4 : 2;
@@ -677,6 +720,10 @@ function drawNodeCard(
   } else if (isCycle) {
     ctx.strokeStyle = "#f59e0b";
     ctx.lineWidth = 2;
+  } else if (isBoundary) {
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = isHovered ? 1.8 : 1.4;
   } else if (isHovered) {
     ctx.strokeStyle = accent;
     ctx.lineWidth = 1.6;
@@ -785,7 +832,7 @@ function drawNodeCard(
   ctx.textBaseline = "middle";
   ctx.fillText(badgeText, ln.x + 18, ln.y + 18);
 
-  // Materialization badge pill next to class badge when applicable
+  // Materialization / Boundary STUB badge pill next to class badge when applicable
   let rightOfBadgesX = ln.x + 12 + badgeW + 5;
   if (!ln.isCluster && matMeta && matMeta.short !== classMeta.short) {
     ctx.font = "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -797,6 +844,17 @@ function drawNodeCard(
       ctx.fillStyle = matMeta.accent;
       ctx.fillText(matMeta.short, rightOfBadgesX + 5, ln.y + 18);
       rightOfBadgesX += matW + 5;
+    }
+  }
+  if (!ln.isCluster && isBoundary) {
+    ctx.font = "700 8px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const stubW = 32;
+    if (rightOfBadgesX + stubW < ln.x + ln.width - 72) {
+      roundRectPath(ctx, rightOfBadgesX, ln.y + 10, stubW, 15, 4);
+      ctx.fillStyle = isDark ? "rgba(148, 163, 184, 0.20)" : "rgba(100, 116, 139, 0.14)";
+      ctx.fill();
+      ctx.fillStyle = pal.textMuted;
+      ctx.fillText("STUB", rightOfBadgesX + 5, ln.y + 18);
     }
   }
 
@@ -1193,6 +1251,9 @@ export function renderMinimap(
   canvasH: number,
   selectedId: string | null,
   isDark: boolean,
+  colorLens?: ColorLens,
+  blastRadiusMap?: Map<string, number>,
+  maxBlastRadius = 1,
 ): { scale: number; ox: number; oy: number } {
   const pal = getThemePalette(isDark);
   ctx.fillStyle = pal.cardBg;
@@ -1231,7 +1292,11 @@ export function renderMinimap(
     const color =
       ln.node.id === selectedId
         ? "#0ea5e9"
-        : (ln.clusterAccent ?? getNodeDisplayMeta(ln.node).classMeta.accent);
+        : ln.isCluster && (!colorLens || colorLens === "layer" || colorLens === "materialization")
+          ? (ln.clusterAccent ?? getNodeDisplayMeta(ln.node).classMeta.accent)
+          : colorLens && colorLens !== "layer"
+            ? resolveNodeLensColor(ln.node, colorLens, blastRadiusMap, maxBlastRadius)
+            : (ln.clusterAccent ?? getNodeDisplayMeta(ln.node).classMeta.accent);
     let bucket = byColor.get(color);
     if (!bucket) {
       bucket = [];
@@ -1261,6 +1326,11 @@ export function renderMinimap(
 }
 
 export function edgeTooltipSummary(edge: GraphEdge): string {
+  if (edge.bridged) {
+    const via =
+      edge.bridged.sampleVia.length > 0 ? ` via ${edge.bridged.sampleVia.join(", ")}` : "";
+    return `${edge.source} ⇢ ${edge.target} (Bridged ${edge.bridged.hops} hops${via})`;
+  }
   const kind = EDGE_KIND_META[edge.kind]?.label ?? edge.kind;
   const cols = edge.column_lineage?.length ?? 0;
   return cols > 0

@@ -5,6 +5,7 @@ import {
 } from "../lib/graphUtils";
 import type {
   ColumnInfo,
+  FolderDepth,
   GraphEdge,
   GraphNode,
   GroupByMode,
@@ -102,6 +103,7 @@ export interface LayoutOptions {
   direction: LayoutDirection;
   groupBySchema: boolean;
   groupBy?: GroupByMode;
+  folderDepth?: FolderDepth;
   collapsedSchemas: Set<string>;
   expandedNodes: Set<string>;
   autoExpandColumns?: boolean;
@@ -809,7 +811,14 @@ export function computeLayout(
   rawEdges: GraphEdge[],
   options: LayoutOptions,
 ): LayoutResult {
-  const { direction, groupBySchema, collapsedSchemas, expandedNodes, autoExpandColumns } = options;
+  const {
+    direction,
+    groupBySchema,
+    folderDepth = 0,
+    collapsedSchemas,
+    expandedNodes,
+    autoExpandColumns,
+  } = options;
   const groupMode: GroupByMode = options.groupBy ?? (groupBySchema ? "schema" : "none");
   const activeGrouping = groupMode !== "none";
   const PAD_MARGIN = 48;
@@ -832,7 +841,7 @@ export function computeLayout(
   const collapsedMembers = new Map<string, string>();
   const groupMembers = new Map<string, GraphNode[]>();
   for (const n of rawNodes) {
-    const gk = activeGrouping ? nodeClusterKey(n, groupMode) : "";
+    const gk = activeGrouping ? nodeClusterKey(n, groupMode, folderDepth) : "";
     if (gk) {
       let arr = groupMembers.get(gk);
       if (!arr) {
@@ -862,7 +871,7 @@ export function computeLayout(
   const clusterNodeIds = new Set<string>();
 
   for (const n of rawNodes) {
-    const gk = activeGrouping ? nodeClusterKey(n, groupMode) : "";
+    const gk = activeGrouping ? nodeClusterKey(n, groupMode, folderDepth) : "";
     if (gk && collapsedSchemas.has(gk)) {
       const superId = `${groupMode}::${gk}`;
       collapsedMembers.set(n.id, superId);

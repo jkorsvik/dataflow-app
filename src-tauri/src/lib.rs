@@ -479,6 +479,22 @@ GROUP BY id
             rv.metadata.get("materialized").and_then(|v| v.as_str()),
             Some("table")
         );
+        assert_eq!(
+            rv.metadata.get("package").and_then(|v| v.as_str()),
+            Some("nordic_bank")
+        );
+        assert_eq!(
+            rv.metadata.get("group").and_then(|v| v.as_str()),
+            Some("liquidity")
+        );
+        assert_eq!(
+            rv.metadata.get("access").and_then(|v| v.as_str()),
+            Some("protected")
+        );
+        assert_eq!(
+            rv.metadata.get("owner").and_then(|v| v.as_str()),
+            Some("treasury-platform")
+        );
 
         let trace = compute_column_trace(
             &bg,

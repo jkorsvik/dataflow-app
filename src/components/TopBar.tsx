@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ChevronDown,
   Code2,
   Download,
@@ -8,11 +9,13 @@ import {
   FileText,
   FolderOpen,
   GitBranch,
+  Grid3X3,
   Image as ImageIcon,
   Layers,
   Maximize,
   Minimize,
   Moon,
+  Network,
   Search,
   Sparkles,
   Sun,
@@ -20,7 +23,8 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import type { Dialect, GroupByMode } from "../types/graph";
+import type { ViewPreset } from "../lib/presets";
+import type { Dialect, GroupByMode, ViewMode } from "../types/graph";
 
 interface TopBarProps {
   hasGraph: boolean;
@@ -31,6 +35,10 @@ interface TopBarProps {
   onToggleTheme: () => void;
   zenMode: boolean;
   onToggleZenMode: () => void;
+  viewMode?: ViewMode;
+  onViewModeChange?: (mode: ViewMode) => void;
+  presets?: ViewPreset[];
+  onApplyPreset?: (preset: ViewPreset) => void;
   groupBy?: GroupByMode;
   onGroupByChange?: (mode: GroupByMode) => void;
   groupBySchema: boolean;
@@ -82,10 +90,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleTheme,
   zenMode,
   onToggleZenMode,
-  groupBy,
-  onGroupByChange,
-  groupBySchema,
-  onToggleGroupBySchema,
+  viewMode = "graph",
+  onViewModeChange,
+  presets,
+  onApplyPreset,
   focusCount,
   onClearFocus,
   droppedCount,
@@ -105,12 +113,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   readOnly = false,
 }) => {
   const [exportOpen, setExportOpen] = useState(false);
+  const [viewsOpen, setViewsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const viewsMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const close = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setExportOpen(false);
+      }
+      if (viewsMenuRef.current && !viewsMenuRef.current.contains(e.target as Node)) {
+        setViewsOpen(false);
       }
     };
     window.addEventListener("mousedown", close);
@@ -224,39 +237,81 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Right Tools: Group / Zen / Undo / DROP / Export / Theme */}
+      {/* Right Tools: View Switcher / Views / Zen / Undo / DROP / Export / Theme */}
       <div className="flex items-center gap-1.5">
         {hasGraph && (
           <>
-            {onGroupByChange ? (
-              <div className="inline-flex items-center h-8 px-2 gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] text-xs text-[var(--df-text)]">
-                <Layers className="w-3.5 h-3.5 text-[var(--df-accent)] shrink-0" />
-                <select
-                  aria-label="Cluster grouping mode"
-                  value={groupBy ?? (groupBySchema ? "schema" : "none")}
-                  onChange={(e) => onGroupByChange(e.target.value as GroupByMode)}
-                  className="bg-transparent text-xs font-medium text-[var(--df-text)] outline-none cursor-pointer"
-                >
-                  <option value="none">Flat</option>
-                  <option value="folder">By Folder</option>
-                  <option value="layer">By Layer</option>
-                  <option value="schema">By Schema</option>
-                </select>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={onToggleGroupBySchema}
-                title="Toggle schema swimlane containers"
-                className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                  groupBySchema
-                    ? "border-[var(--df-accent)] bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-                    : "border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-                }`}
+            {onViewModeChange && (
+              <div
+                role="tablist"
+                aria-label="Workspace view mode"
+                className="inline-flex items-center p-0.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface-2)]"
               >
-                <Layers className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Schemas</span>
-              </button>
+                {(
+                  [
+                    { id: "graph" as ViewMode, label: "Graph", Icon: Network },
+                    { id: "matrix" as ViewMode, label: "Matrix", Icon: Grid3X3 },
+                    { id: "coupling" as ViewMode, label: "Coupling", Icon: AlertTriangle },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = viewMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => onViewModeChange(id)}
+                      className={`h-7 px-2 inline-flex items-center gap-1 rounded-md text-xs font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--df-surface)] text-[var(--df-text)] shadow-xs"
+                          : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {presets && presets.length > 0 && onApplyPreset && (
+              <div className="relative" ref={viewsMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setViewsOpen((v) => !v)}
+                  title="Saved architectural views & lenses"
+                  className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-xs font-medium text-[var(--df-text)]"
+                >
+                  <Layers className="w-3.5 h-3.5 text-[var(--df-accent)]" />
+                  <span className="hidden lg:inline">Views</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+                {viewsOpen && (
+                  <div className="absolute right-0 mt-1.5 w-72 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] shadow-xl py-1.5 z-50 text-xs">
+                    <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--df-text-subtle)]">
+                      Saved View Presets
+                    </div>
+                    {presets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setViewsOpen(false);
+                          onApplyPreset(preset);
+                        }}
+                        className="w-full px-3 py-2 text-left hover:bg-[var(--df-surface-2)] transition-colors"
+                      >
+                        <div className="font-semibold text-[var(--df-text)]">{preset.label}</div>
+                        <div className="text-[11px] text-[var(--df-text-subtle)] leading-snug mt-0.5">
+                          {preset.description}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
             <button

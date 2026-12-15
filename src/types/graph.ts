@@ -100,6 +100,11 @@ export interface GraphEdge {
   target: string;
   kind: EdgeKind;
   column_lineage?: ColumnMapping[];
+  bridged?: {
+    hops: number;
+    viaCount: number;
+    sampleVia: string[];
+  };
 }
 
 export interface GraphStats {
@@ -139,7 +144,22 @@ export interface EditState {
 }
 
 export type LayoutDirection = "LR" | "TB";
-export type GroupByMode = "none" | "schema" | "folder" | "layer";
+export type ViewMode = "graph" | "matrix" | "coupling";
+export type GroupByMode = "none" | "database" | "schema" | "folder" | "layer";
+export type FolderDepth = 0 | 1 | 2;
+export type FilterEdgeMode = "strict" | "bridge" | "boundary";
+export type ColorLens =
+  | "layer"
+  | "schema"
+  | "database"
+  | "materialization"
+  | "blast_radius"
+  | "owner";
+
+export interface DrillScopeItem {
+  kind: "database" | "schema" | "folder" | "layer";
+  value: string;
+}
 
 export interface FocusDepth {
   upDepth: number | null;
@@ -152,7 +172,24 @@ export interface FilterState {
   highlightCycles: boolean;
   types: NodeType[];
   classes?: string[];
+  excludedClasses?: string[];
   materializations?: string[];
+  databases?: string[];
+  excludedDatabases?: string[];
+  schemas?: string[];
+  excludedSchemas?: string[];
+  folders?: string[];
+  excludedFolders?: string[];
+  tags?: string[];
+  excludedTags?: string[];
+  owners?: string[];
+  packages?: string[];
+  accesses?: string[];
+  selectorQuery?: string;
+  folderDepth?: FolderDepth;
+  edgeMode?: FilterEdgeMode;
+  colorLens?: ColorLens;
+  semanticZoom?: boolean;
   database: string;
   folder: string;
   mainDb: string;
