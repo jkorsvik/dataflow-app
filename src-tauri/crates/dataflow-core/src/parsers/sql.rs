@@ -6,9 +6,9 @@ use crate::models::{
 use regex::Regex;
 use sqlparser::ast::{
     AlterTableOperation, AssignmentTarget, ColumnDef, ColumnOption, CommentObject, CreateTable,
-    Delete, Expr, FromTable, Function, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
-    Insert, JoinConstraint, JoinOperator, MergeAction, ObjectName, Query, Select, SelectItem,
-    SetExpr, Statement, TableConstraint, TableFactor, TableWithJoins, Use, Value,
+    Delete, Expr, FromTable, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
+    GroupByExpr, Insert, JoinConstraint, JoinOperator, MergeAction, ObjectName, Query, Select,
+    SelectItem, SetExpr, Statement, TableConstraint, TableFactor, TableWithJoins, Use, Value,
 };
 use sqlparser::dialect::{
     BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, GenericDialect,
@@ -190,24 +190,21 @@ fn preprocess_oracle_sql(sql: &str) -> String {
     static TABLESPACE_RE: OnceLock<Regex> = OnceLock::new();
     static ENABLE_RE: OnceLock<Regex> = OnceLock::new();
 
-    let edition_re = EDITION_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(EDITIONABLE|NONEDITIONABLE)\b").unwrap()
-    });
-    let force_re = FORCE_VIEW_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?FORCE\s+VIEW\b").unwrap()
-    });
-    let storage_re = STORAGE_RE.get_or_init(|| {
-        Regex::new(r"(?is)\bSTORAGE\s*\([^)]*\)").unwrap()
-    });
-    let tablespace_re = TABLESPACE_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bTABLESPACE\s+\w+").unwrap()
-    });
+    let edition_re =
+        EDITION_RE.get_or_init(|| Regex::new(r"(?i)\b(EDITIONABLE|NONEDITIONABLE)\b").unwrap());
+    let force_re = FORCE_VIEW_RE
+        .get_or_init(|| Regex::new(r"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?FORCE\s+VIEW\b").unwrap());
+    let storage_re = STORAGE_RE.get_or_init(|| Regex::new(r"(?is)\bSTORAGE\s*\([^)]*\)").unwrap());
+    let tablespace_re =
+        TABLESPACE_RE.get_or_init(|| Regex::new(r"(?i)\bTABLESPACE\s+\w+").unwrap());
     let enable_re = ENABLE_RE.get_or_init(|| {
         Regex::new(r"(?i)\b(SEGMENT\s+CREATION\s+(?:IMMEDIATE|DEFERRED)|PCTFREE\s+\d+|PCTUSED\s+\d+|INITRANS\s+\d+|MAXTRANS\s+\d+|NOCOMPRESS|LOGGING|NOLOGGING)\b").unwrap()
     });
 
     let mut cleaned = edition_re.replace_all(sql, "").to_string();
-    cleaned = force_re.replace_all(&cleaned, "CREATE OR REPLACE VIEW").to_string();
+    cleaned = force_re
+        .replace_all(&cleaned, "CREATE OR REPLACE VIEW")
+        .to_string();
     cleaned = storage_re.replace_all(&cleaned, "").to_string();
     cleaned = tablespace_re.replace_all(&cleaned, "").to_string();
     cleaned = enable_re.replace_all(&cleaned, "").to_string();
@@ -282,7 +279,11 @@ impl SqlBuilder {
         }
     }
 
-    fn resolve_parts(&self, parts: &[String], apply_session_ctx: bool) -> (String, String, String, String) {
+    fn resolve_parts(
+        &self,
+        parts: &[String],
+        apply_session_ctx: bool,
+    ) -> (String, String, String, String) {
         let cleaned: Vec<String> = parts
             .iter()
             .map(|p| clean_ident(p))
@@ -297,7 +298,12 @@ impl SqlBuilder {
                 if apply_session_ctx {
                     if !self.current_db.is_empty() && !self.current_schema.is_empty() {
                         let full = format!("{}.{}.{}", self.current_db, self.current_schema, label);
-                        return (full, self.current_db.clone(), self.current_schema.clone(), label);
+                        return (
+                            full,
+                            self.current_db.clone(),
+                            self.current_schema.clone(),
+                            label,
+                        );
                     }
                     if !self.current_schema.is_empty() {
                         let full = format!("{}.{}", self.current_schema, label);
@@ -312,7 +318,10 @@ impl SqlBuilder {
             }
             2 => {
                 let schema = cleaned[0].clone();
-                if apply_session_ctx && !self.current_db.is_empty() && !schema.eq_ignore_ascii_case(&self.current_db) {
+                if apply_session_ctx
+                    && !self.current_db.is_empty()
+                    && !schema.eq_ignore_ascii_case(&self.current_db)
+                {
                     let full = format!("{}.{schema}.{label}", self.current_db);
                     (full, self.current_db.clone(), schema, label)
                 } else {
@@ -358,16 +367,37 @@ impl SqlBuilder {
                     )
                 };
                 if let Some(id) = self.id_lookup.get(&key).cloned() {
-                    return self.merge_existing_node(&id, node_type, is_dependency, definition, description, columns);
+                    return self.merge_existing_node(
+                        &id,
+                        node_type,
+                        is_dependency,
+                        definition,
+                        description,
+                        columns,
+                    );
                 }
             }
             if let Some(id) = self.id_lookup.get(&low).cloned() {
-                return self.merge_existing_node(&id, node_type, is_dependency, definition, description, columns);
+                return self.merge_existing_node(
+                    &id,
+                    node_type,
+                    is_dependency,
+                    definition,
+                    description,
+                    columns,
+                );
             }
             if let Some(candidates) = self.base_index.get(&low) {
                 if candidates.len() == 1 {
                     let id = candidates[0].clone();
-                    return self.merge_existing_node(&id, node_type, is_dependency, definition, description, columns);
+                    return self.merge_existing_node(
+                        &id,
+                        node_type,
+                        is_dependency,
+                        definition,
+                        description,
+                        columns,
+                    );
                 }
             }
         }
@@ -444,7 +474,12 @@ impl SqlBuilder {
         node_id.to_string()
     }
 
-    fn register_cte_node(&mut self, target_id: &str, cte_name: &str, columns: Vec<ColumnInfo>) -> String {
+    fn register_cte_node(
+        &mut self,
+        target_id: &str,
+        cte_name: &str,
+        columns: Vec<ColumnInfo>,
+    ) -> String {
         let prefix = if target_id.is_empty() {
             String::new()
         } else {
@@ -457,10 +492,16 @@ impl SqlBuilder {
             }
             return node_id;
         }
-        let mut node = Node::new(node_id.clone(), cte_name.to_string(), node_id.clone(), NodeType::Cte);
+        let mut node = Node::new(
+            node_id.clone(),
+            cte_name.to_string(),
+            node_id.clone(),
+            NodeType::Cte,
+        );
         node.columns = columns;
         self.nodes.insert(node_id.clone(), node);
-        self.id_lookup.insert(node_id.to_lowercase(), node_id.clone());
+        self.id_lookup
+            .insert(node_id.to_lowercase(), node_id.clone());
         node_id
     }
 
@@ -474,7 +515,8 @@ impl SqlBuilder {
                 return cte_id.clone();
             }
         }
-        let has_session = parts.len() == 1 && (!self.current_schema.is_empty() || !self.current_db.is_empty());
+        let has_session =
+            parts.len() == 1 && (!self.current_schema.is_empty() || !self.current_db.is_empty());
         // Prefer an existing unambiguous match first when single-part; otherwise qualify with session context.
         if parts.len() == 1 {
             let low = parts[0].to_lowercase();
@@ -487,10 +529,24 @@ impl SqlBuilder {
                 }
             }
         }
-        self.register_node(&parts, NodeType::Table, true, None, String::new(), Vec::new(), has_session)
+        self.register_node(
+            &parts,
+            NodeType::Table,
+            true,
+            None,
+            String::new(),
+            Vec::new(),
+            has_session,
+        )
     }
 
-    fn add_edge(&mut self, source: &str, target: &str, kind: EdgeKind, mappings: Vec<ColumnMapping>) {
+    fn add_edge(
+        &mut self,
+        source: &str,
+        target: &str,
+        kind: EdgeKind,
+        mappings: Vec<ColumnMapping>,
+    ) {
         if source.is_empty() || target.is_empty() || source == target {
             return;
         }
@@ -551,13 +607,21 @@ impl SqlBuilder {
         }
     }
 
-    fn apply_table_constraints(&mut self, constraints: &[TableConstraint], cols: &mut Vec<ColumnInfo>, target_id: &str) {
+    fn apply_table_constraints(
+        &mut self,
+        constraints: &[TableConstraint],
+        cols: &mut Vec<ColumnInfo>,
+        target_id: &str,
+    ) {
         for constraint in constraints {
             match constraint {
                 TableConstraint::PrimaryKey { columns, .. } => {
                     for ident in columns {
                         let cname = clean_ident(&ident.value);
-                        if let Some(c) = cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&cname)) {
+                        if let Some(c) = cols
+                            .iter_mut()
+                            .find(|c| c.name.eq_ignore_ascii_case(&cname))
+                        {
                             c.is_pk = true;
                         } else {
                             cols.push(ColumnInfo {
@@ -578,7 +642,10 @@ impl SqlBuilder {
                     let mut mappings = Vec::new();
                     for (idx, ident) in columns.iter().enumerate() {
                         let cname = clean_ident(&ident.value);
-                        if let Some(c) = cols.iter_mut().find(|c| c.name.eq_ignore_ascii_case(&cname)) {
+                        if let Some(c) = cols
+                            .iter_mut()
+                            .find(|c| c.name.eq_ignore_ascii_case(&cname))
+                        {
                             c.is_fk = true;
                         } else {
                             cols.push(ColumnInfo {
@@ -638,7 +705,9 @@ impl SqlBuilder {
             Expr::UnaryOp { expr: inner, .. }
             | Expr::Cast { expr: inner, .. }
             | Expr::Convert { expr: inner, .. }
-            | Expr::AtTimeZone { timestamp: inner, .. }
+            | Expr::AtTimeZone {
+                timestamp: inner, ..
+            }
             | Expr::Extract { expr: inner, .. }
             | Expr::Ceil { expr: inner, .. }
             | Expr::Floor { expr: inner, .. }
@@ -679,7 +748,9 @@ impl SqlBuilder {
                     self.scan_expr(e, ctes, scan);
                 }
             }
-            Expr::Between { expr, low, high, .. } => {
+            Expr::Between {
+                expr, low, high, ..
+            } => {
                 scan.has_expr_ops = true;
                 self.scan_expr(expr, ctes, scan);
                 self.scan_expr(low, ctes, scan);
@@ -818,7 +889,12 @@ impl SqlBuilder {
         }
     }
 
-    fn scan_function(&mut self, func: &Function, ctes: &HashMap<String, String>, scan: &mut ExprScan) {
+    fn scan_function(
+        &mut self,
+        func: &Function,
+        ctes: &HashMap<String, String>,
+        scan: &mut ExprScan,
+    ) {
         let fname = func
             .name
             .0
@@ -876,14 +952,20 @@ impl SqlBuilder {
         emit_edges: bool,
     ) {
         match factor {
-            TableFactor::Table { name, alias, args, .. } => {
+            TableFactor::Table {
+                name, alias, args, ..
+            } => {
                 let dep_id = self.resolve_dependency(name, ctes);
                 if !dep_id.is_empty() {
                     if emit_edges && !target_id.is_empty() {
                         self.add_edge(&dep_id, target_id, EdgeKind::Dependency, Vec::new());
                     }
                     let binding = SourceBinding::Node(dep_id.clone());
-                    let base = object_parts(name).last().cloned().unwrap_or_default().to_lowercase();
+                    let base = object_parts(name)
+                        .last()
+                        .cloned()
+                        .unwrap_or_default()
+                        .to_lowercase();
                     if let Some(a) = alias {
                         scope.insert(clean_ident(&a.name.value).to_lowercase(), binding.clone());
                     }
@@ -910,7 +992,8 @@ impl SqlBuilder {
             TableFactor::Derived {
                 subquery, alias, ..
             } => {
-                let (out_cols, col_origins) = self.analyze_query(subquery, target_id, ctes, &[], emit_edges);
+                let (out_cols, col_origins) =
+                    self.analyze_query(subquery, target_id, ctes, &[], emit_edges);
                 let alias_key = alias
                     .as_ref()
                     .map(|a| clean_ident(&a.name.value).to_lowercase())
@@ -926,12 +1009,26 @@ impl SqlBuilder {
             TableFactor::NestedJoin {
                 table_with_joins, ..
             } => {
-                self.collect_table_with_joins(table_with_joins, target_id, ctes, scope, ordered_sources, emit_edges);
+                self.collect_table_with_joins(
+                    table_with_joins,
+                    target_id,
+                    ctes,
+                    scope,
+                    ordered_sources,
+                    emit_edges,
+                );
             }
             TableFactor::Pivot { table, .. }
             | TableFactor::Unpivot { table, .. }
             | TableFactor::MatchRecognize { table, .. } => {
-                self.collect_table_factor(table, target_id, ctes, scope, ordered_sources, emit_edges);
+                self.collect_table_factor(
+                    table,
+                    target_id,
+                    ctes,
+                    scope,
+                    ordered_sources,
+                    emit_edges,
+                );
             }
             TableFactor::TableFunction { expr, .. } => {
                 let mut sc = ExprScan::default();
@@ -969,9 +1066,23 @@ impl SqlBuilder {
         ordered_sources: &mut Vec<String>,
         emit_edges: bool,
     ) {
-        self.collect_table_factor(&twj.relation, target_id, ctes, scope, ordered_sources, emit_edges);
+        self.collect_table_factor(
+            &twj.relation,
+            target_id,
+            ctes,
+            scope,
+            ordered_sources,
+            emit_edges,
+        );
         for join in &twj.joins {
-            self.collect_table_factor(&join.relation, target_id, ctes, scope, ordered_sources, emit_edges);
+            self.collect_table_factor(
+                &join.relation,
+                target_id,
+                ctes,
+                scope,
+                ordered_sources,
+                emit_edges,
+            );
             let constraint = match &join.join_operator {
                 JoinOperator::Inner(c)
                 | JoinOperator::LeftOuter(c)
@@ -1003,13 +1114,19 @@ impl SqlBuilder {
         let mut results = Vec::new();
         let resolve_from_binding = |b: &SourceBinding| -> Vec<(String, String, String)> {
             match b {
-                SourceBinding::Node(src_id) => vec![(src_id.clone(), col.to_string(), tx.to_string())],
+                SourceBinding::Node(src_id) => {
+                    vec![(src_id.clone(), col.to_string(), tx.to_string())]
+                }
                 SourceBinding::Subquery { col_origins, .. } => {
                     if let Some(mapped) = col_origins.get(&col.to_lowercase()) {
                         mapped
                             .iter()
                             .map(|(s, sc, orig_tx)| {
-                                let final_tx = if orig_tx == "direct" { tx } else { orig_tx.as_str() };
+                                let final_tx = if orig_tx == "direct" {
+                                    tx
+                                } else {
+                                    orig_tx.as_str()
+                                };
                                 (s.clone(), sc.clone(), final_tx.to_string())
                             })
                             .collect()
@@ -1032,7 +1149,10 @@ impl SqlBuilder {
         let mut seen_nodes = HashSet::new();
         for b in scope.values() {
             match b {
-                SourceBinding::Subquery { col_origins, out_cols } => {
+                SourceBinding::Subquery {
+                    col_origins,
+                    out_cols,
+                } => {
                     if col_origins.contains_key(&col.to_lowercase())
                         || out_cols.iter().any(|c| c.name.eq_ignore_ascii_case(col))
                     {
@@ -1042,7 +1162,11 @@ impl SqlBuilder {
                 SourceBinding::Node(nid) => {
                     if seen_nodes.insert(nid.clone()) {
                         if let Some(node) = self.nodes.get(nid) {
-                            if node.columns.iter().any(|c| c.name.eq_ignore_ascii_case(col)) {
+                            if node
+                                .columns
+                                .iter()
+                                .any(|c| c.name.eq_ignore_ascii_case(col))
+                            {
                                 results.push((nid.clone(), col.to_string(), tx.to_string()));
                             }
                         }
@@ -1093,7 +1217,13 @@ impl SqlBuilder {
             }
         }
 
-        self.analyze_set_expr(&query.body, target_id, &local_ctes, target_col_overrides, emit_edges)
+        self.analyze_set_expr(
+            &query.body,
+            target_id,
+            &local_ctes,
+            target_col_overrides,
+            emit_edges,
+        )
     }
 
     fn analyze_set_expr(
@@ -1105,8 +1235,12 @@ impl SqlBuilder {
         emit_edges: bool,
     ) -> (Vec<ColumnInfo>, ColOriginMap) {
         match body {
-            SetExpr::Select(sel) => self.analyze_select(sel, target_id, ctes, target_col_overrides, emit_edges),
-            SetExpr::Query(q) => self.analyze_query(q, target_id, ctes, target_col_overrides, emit_edges),
+            SetExpr::Select(sel) => {
+                self.analyze_select(sel, target_id, ctes, target_col_overrides, emit_edges)
+            }
+            SetExpr::Query(q) => {
+                self.analyze_query(q, target_id, ctes, target_col_overrides, emit_edges)
+            }
             SetExpr::SetOperation { left, right, .. } => {
                 let (left_cols, mut left_origins) =
                     self.analyze_set_expr(left, target_id, ctes, target_col_overrides, emit_edges);
@@ -1132,7 +1266,14 @@ impl SqlBuilder {
         let mut scope: BTreeMap<String, SourceBinding> = BTreeMap::new();
         let mut ordered_sources: Vec<String> = Vec::new();
         for twj in &sel.from {
-            self.collect_table_with_joins(twj, target_id, ctes, &mut scope, &mut ordered_sources, emit_edges);
+            self.collect_table_with_joins(
+                twj,
+                target_id,
+                ctes,
+                &mut scope,
+                &mut ordered_sources,
+                emit_edges,
+            );
         }
 
         if let Some(w) = &sel.selection {
@@ -1164,7 +1305,9 @@ impl SqlBuilder {
                     let mut seen_ids = HashSet::new();
                     for b in scope.values() {
                         match b {
-                            SourceBinding::Subquery { out_cols: scols, .. } => {
+                            SourceBinding::Subquery {
+                                out_cols: scols, ..
+                            } => {
                                 for c in scols {
                                     expanded.push((None, b.clone(), c.clone()));
                                 }
@@ -1173,7 +1316,11 @@ impl SqlBuilder {
                                 if seen_ids.insert(nid.clone()) {
                                     if let Some(nd) = self.nodes.get(nid) {
                                         for c in &nd.columns {
-                                            expanded.push((Some(nid.clone()), b.clone(), c.clone()));
+                                            expanded.push((
+                                                Some(nid.clone()),
+                                                b.clone(),
+                                                c.clone(),
+                                            ));
                                         }
                                     }
                                 }
@@ -1208,9 +1355,18 @@ impl SqlBuilder {
                                     );
                                 }
                             }
-                            (None, SourceBinding::Subquery { col_origins: sq_map, .. }) => {
+                            (
+                                None,
+                                SourceBinding::Subquery {
+                                    col_origins: sq_map,
+                                    ..
+                                },
+                            ) => {
                                 if let Some(origins) = sq_map.get(&col_low) {
-                                    col_origins.entry(col_low).or_default().extend(origins.clone());
+                                    col_origins
+                                        .entry(col_low)
+                                        .or_default()
+                                        .extend(origins.clone());
                                     if emit_edges && !target_id.is_empty() {
                                         for (sid, scol, tx) in origins {
                                             self.add_edge(
@@ -1251,11 +1407,14 @@ impl SqlBuilder {
                                         data_type: cinfo.data_type.clone(),
                                         ..Default::default()
                                     });
-                                    col_origins.entry(cinfo.name.to_lowercase()).or_default().push((
-                                        src_id.clone(),
-                                        cinfo.name.clone(),
-                                        "direct".to_string(),
-                                    ));
+                                    col_origins
+                                        .entry(cinfo.name.to_lowercase())
+                                        .or_default()
+                                        .push((
+                                            src_id.clone(),
+                                            cinfo.name.clone(),
+                                            "direct".to_string(),
+                                        ));
                                     if emit_edges && !target_id.is_empty() {
                                         self.add_edge(
                                             &src_id,
@@ -1411,18 +1570,29 @@ impl SqlBuilder {
                 if let Some(first_var) = variables.first() {
                     let vname = object_parts(first_var).join(".").to_lowercase();
                     let first_val = value.iter().find_map(|e| match e {
-                        Expr::Value(Value::SingleQuotedString(s) | Value::DoubleQuotedString(s)) => {
+                        Expr::Value(
+                            Value::SingleQuotedString(s) | Value::DoubleQuotedString(s),
+                        ) => {
                             let clean = clean_ident(s);
-                            if clean.starts_with('$') { None } else { Some(clean) }
+                            if clean.starts_with('$') {
+                                None
+                            } else {
+                                Some(clean)
+                            }
                         }
                         Expr::Identifier(i) => {
                             let clean = clean_ident(&i.value);
-                            if clean.starts_with('$') { None } else { Some(clean) }
+                            if clean.starts_with('$') {
+                                None
+                            } else {
+                                Some(clean)
+                            }
                         }
                         _ => None,
                     });
                     if let Some(val) = first_val {
-                        if vname == "search_path" || vname == "schema" || vname == "current_schema" {
+                        if vname == "search_path" || vname == "schema" || vname == "current_schema"
+                        {
                             self.current_schema = val;
                         } else if vname == "database" || vname == "catalog" {
                             self.current_db = val;
@@ -1446,10 +1616,8 @@ impl SqlBuilder {
                 } else {
                     NodeType::View
                 };
-                let overrides: Vec<String> = columns
-                    .iter()
-                    .map(|c| clean_ident(&c.name.value))
-                    .collect();
+                let overrides: Vec<String> =
+                    columns.iter().map(|c| clean_ident(&c.name.value)).collect();
                 let explicit_cols: Vec<ColumnInfo> = overrides
                     .iter()
                     .map(|c| ColumnInfo {
@@ -1508,7 +1676,11 @@ impl SqlBuilder {
                 for op in operations {
                     match op {
                         AlterTableOperation::AddConstraint(c) => {
-                            self.apply_table_constraints(std::slice::from_ref(c), &mut added_cols, &target_id);
+                            self.apply_table_constraints(
+                                std::slice::from_ref(c),
+                                &mut added_cols,
+                                &target_id,
+                            );
                         }
                         AlterTableOperation::AddColumn { column_def, .. } => {
                             let info = self.column_def_to_info(column_def, &target_id);
@@ -1547,9 +1719,16 @@ impl SqlBuilder {
                 let mut ordered = Vec::new();
                 if let TableFactor::Table { name, alias, .. } = &table.relation {
                     if !target_id.is_empty() {
-                        let base = object_parts(name).last().cloned().unwrap_or_default().to_lowercase();
+                        let base = object_parts(name)
+                            .last()
+                            .cloned()
+                            .unwrap_or_default()
+                            .to_lowercase();
                         if let Some(a) = alias {
-                            scope.insert(clean_ident(&a.name.value).to_lowercase(), SourceBinding::Node(target_id.clone()));
+                            scope.insert(
+                                clean_ident(&a.name.value).to_lowercase(),
+                                SourceBinding::Node(target_id.clone()),
+                            );
                         }
                         if !base.is_empty() {
                             scope.insert(base, SourceBinding::Node(target_id.clone()));
@@ -1557,22 +1736,49 @@ impl SqlBuilder {
                     }
                 }
                 for j in &table.joins {
-                    self.collect_table_factor(&j.relation, &target_id, &HashMap::new(), &mut scope, &mut ordered, true);
+                    self.collect_table_factor(
+                        &j.relation,
+                        &target_id,
+                        &HashMap::new(),
+                        &mut scope,
+                        &mut ordered,
+                        true,
+                    );
                 }
                 if let Some(fr) = from {
-                    self.collect_table_with_joins(fr, &target_id, &HashMap::new(), &mut scope, &mut ordered, true);
+                    self.collect_table_with_joins(
+                        fr,
+                        &target_id,
+                        &HashMap::new(),
+                        &mut scope,
+                        &mut ordered,
+                        true,
+                    );
                 }
                 for a in assignments {
                     let mut sc = ExprScan::default();
                     self.scan_expr(&a.value, &HashMap::new(), &mut sc);
                     let tgt_col = match &a.target {
-                        AssignmentTarget::ColumnName(n) => object_parts(n).last().cloned().unwrap_or_default(),
-                        AssignmentTarget::Tuple(v) => v.first().and_then(|n| object_parts(n).last().cloned()).unwrap_or_default(),
+                        AssignmentTarget::ColumnName(n) => {
+                            object_parts(n).last().cloned().unwrap_or_default()
+                        }
+                        AssignmentTarget::Tuple(v) => v
+                            .first()
+                            .and_then(|n| object_parts(n).last().cloned())
+                            .unwrap_or_default(),
                     };
                     if !tgt_col.is_empty() && !target_id.is_empty() {
-                        let tx = if sc.has_agg { "aggregation" } else if sc.has_expr_ops { "expression" } else { "direct" };
+                        let tx = if sc.has_agg {
+                            "aggregation"
+                        } else if sc.has_expr_ops {
+                            "expression"
+                        } else {
+                            "direct"
+                        };
                         for (q, c) in sc.cols {
-                            for (sid, scol, ftx) in self.resolve_col_origins(&scope, &ordered, q.as_deref(), &c, tx) {
+                            for (sid, scol, ftx) in
+                                self.resolve_col_origins(&scope, &ordered, q.as_deref(), &c, tx)
+                            {
                                 self.add_edge(
                                     &sid,
                                     &target_id,
@@ -1615,7 +1821,14 @@ impl SqlBuilder {
                 };
                 let mut scope = BTreeMap::new();
                 let mut ordered = Vec::new();
-                self.collect_table_factor(source, &target_id, &HashMap::new(), &mut scope, &mut ordered, true);
+                self.collect_table_factor(
+                    source,
+                    &target_id,
+                    &HashMap::new(),
+                    &mut scope,
+                    &mut ordered,
+                    true,
+                );
                 let mut sc_on = ExprScan::default();
                 self.scan_expr(on, &HashMap::new(), &mut sc_on);
                 for clause in clauses {
@@ -1830,7 +2043,14 @@ impl SqlBuilder {
             let mut scope = BTreeMap::new();
             let mut ordered = Vec::new();
             for twj in using {
-                self.collect_table_with_joins(twj, &target_id, &HashMap::new(), &mut scope, &mut ordered, true);
+                self.collect_table_with_joins(
+                    twj,
+                    &target_id,
+                    &HashMap::new(),
+                    &mut scope,
+                    &mut ordered,
+                    true,
+                );
             }
         }
         if let Some(w) = &del.selection {
@@ -1904,7 +2124,11 @@ impl SqlBuilder {
     }
 }
 
-pub fn parse_sql_ast(content: &str, dialect: Dialect, source_name: &str) -> Result<DataFlowGraph, String> {
+pub fn parse_sql_ast(
+    content: &str,
+    dialect: Dialect,
+    source_name: &str,
+) -> Result<DataFlowGraph, String> {
     SqlBuilder::new(dialect, source_name.to_string()).parse(content)
 }
 
@@ -1985,4 +2209,3 @@ pub(crate) fn extract_dbt_sql_lineage(
 
     (out_cols, cte_nodes, out_edges)
 }
-

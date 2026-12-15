@@ -66,15 +66,18 @@ fn extract_owner_value(owner_val: Option<&Value>) -> String {
 fn insert_manifest_governance_meta(item: &Value, node: &mut Node) {
     let pkg = json_str(item, "package_name");
     if !pkg.is_empty() {
-        node.metadata.insert("package".to_string(), Value::String(pkg));
+        node.metadata
+            .insert("package".to_string(), Value::String(pkg));
     }
     let grp = json_nested_str(item, "group", "group");
     if !grp.is_empty() {
-        node.metadata.insert("group".to_string(), Value::String(grp));
+        node.metadata
+            .insert("group".to_string(), Value::String(grp));
     }
     let acc = json_nested_str(item, "access", "access").to_lowercase();
     if !acc.is_empty() {
-        node.metadata.insert("access".to_string(), Value::String(acc));
+        node.metadata
+            .insert("access".to_string(), Value::String(acc));
     }
     let owner = [
         item.get("meta").and_then(|m| m.get("owner")),
@@ -88,7 +91,8 @@ fn insert_manifest_governance_meta(item: &Value, node: &mut Node) {
     .find(|s| !s.is_empty())
     .unwrap_or_default();
     if !owner.is_empty() {
-        node.metadata.insert("owner".to_string(), Value::String(owner));
+        node.metadata
+            .insert("owner".to_string(), Value::String(owner));
     }
 }
 
@@ -223,15 +227,12 @@ fn substitute_jinja_sql(
     static TAG_EXPR_RE: OnceLock<Regex> = OnceLock::new();
 
     let comment_re = COMMENT_RE.get_or_init(|| Regex::new(r"(?s)\{#.*?#\}").unwrap());
-    let config_re = CONFIG_RE.get_or_init(|| {
-        Regex::new(r"(?is)\{\{-?\s*config\s*\((.*?)\)\s*-?\}\}").unwrap()
-    });
-    let ref_re = REF_RE.get_or_init(|| {
-        Regex::new(r"(?is)\{\{-?\s*ref\s*\((.*?)\)\s*-?\}\}").unwrap()
-    });
-    let source_re = SOURCE_RE.get_or_init(|| {
-        Regex::new(r"(?is)\{\{-?\s*source\s*\((.*?)\)\s*-?\}\}").unwrap()
-    });
+    let config_re =
+        CONFIG_RE.get_or_init(|| Regex::new(r"(?is)\{\{-?\s*config\s*\((.*?)\)\s*-?\}\}").unwrap());
+    let ref_re =
+        REF_RE.get_or_init(|| Regex::new(r"(?is)\{\{-?\s*ref\s*\((.*?)\)\s*-?\}\}").unwrap());
+    let source_re =
+        SOURCE_RE.get_or_init(|| Regex::new(r"(?is)\{\{-?\s*source\s*\((.*?)\)\s*-?\}\}").unwrap());
     let tag_block_re = TAG_BLOCK_RE.get_or_init(|| Regex::new(r"(?s)\{%-?.*?-?%\}").unwrap());
     let tag_expr_re = TAG_EXPR_RE.get_or_init(|| Regex::new(r"(?s)\{\{-?.*?-?\}\}").unwrap());
 
@@ -250,7 +251,10 @@ fn substitute_jinja_sql(
         .collect();
     let without_bindings = bind.replace_all(&cleaned_comments, " ");
     let cleaned_comments = uses.replace_all(&without_bindings, |c: &regex::Captures<'_>| {
-        assignments.get(&c[1].to_lowercase()).cloned().unwrap_or_else(|| c[0].to_string())
+        assignments
+            .get(&c[1].to_lowercase())
+            .cloned()
+            .unwrap_or_else(|| c[0].to_string())
     });
 
     let mut config_schema = String::new();
@@ -305,10 +309,16 @@ fn substitute_jinja_sql(
             }
             let dbt_id = known_id_by_name
                 .get(&model.to_lowercase())
-                .filter(|id| pkg.is_empty() || pkg == default_project || id.split('.').nth(1) == Some(&pkg))
+                .filter(|id| {
+                    pkg.is_empty() || pkg == default_project || id.split('.').nth(1) == Some(&pkg)
+                })
                 .cloned()
                 .unwrap_or_else(|| {
-                    let p = if pkg.is_empty() { default_project } else { &pkg };
+                    let p = if pkg.is_empty() {
+                        default_project
+                    } else {
+                        &pkg
+                    };
                     format!("model.{p}.{model}")
                 });
             surr_counter += 1;
@@ -375,9 +385,8 @@ fn substitute_jinja_sql(
     // A macro can supply the entire query in a CTE. Keep its boundary intact
     // without inventing a field name or allowing the macro to hide later CTEs.
     static CTE_MACRO: OnceLock<Regex> = OnceLock::new();
-    let cte_macro = CTE_MACRO.get_or_init(|| {
-        Regex::new(r"(?is)(\bas\s*\(\s*)\{\{[^{}]*\}\}(\s*\))").unwrap()
-    });
+    let cte_macro =
+        CTE_MACRO.get_or_init(|| Regex::new(r"(?is)(\bas\s*\(\s*)\{\{[^{}]*\}\}(\s*\))").unwrap());
     let queries = cte_macro.replace_all(&after_blocks, "${1} SELECT * ${2}");
     let final_sql = tag_expr_re.replace_all(&queries, " 1 ").to_string();
 
@@ -441,7 +450,9 @@ pub fn classify_dbt_layer(
     if starts_with_any(&["fct_", "fact_"]) {
         return "fact";
     }
-    if starts_with_any(&["mart_", "dm_", "rpt_", "rep_", "obt_", "kpi_", "aggr_", "agg_"]) {
+    if starts_with_any(&[
+        "mart_", "dm_", "rpt_", "rep_", "obt_", "kpi_", "aggr_", "agg_",
+    ]) {
         return "mart";
     }
 
@@ -460,7 +471,10 @@ pub fn classify_dbt_layer(
         if low.contains("business_vault") || low.contains("businessvault") {
             return Some("business_vault");
         }
-        for tok in low.split(['/', '\\', '.', '_', '-', ' ']).filter(|t| !t.is_empty()) {
+        for tok in low
+            .split(['/', '\\', '.', '_', '-', ' '])
+            .filter(|t| !t.is_empty())
+        {
             match tok {
                 "raw_vault" | "rawvault" | "vault" | "rv" => return Some("raw_vault"),
                 "business_vault" | "businessvault" | "bv" => return Some("business_vault"),
@@ -494,7 +508,13 @@ pub fn classify_dbt_layer(
 pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, String> {
     let manifest: Value =
         serde_json::from_str(content).map_err(|e| format!("Invalid dbt manifest JSON: {e}"))?;
-    for key in ["nodes", "sources", "metrics", "exposures", "semantic_models"] {
+    for key in [
+        "nodes",
+        "sources",
+        "metrics",
+        "exposures",
+        "semantic_models",
+    ] {
         if manifest.get(key).is_some_and(|item| !item.is_object()) {
             return Err(format!("Expected an object for {key} in the dbt manifest."));
         }
@@ -546,14 +566,19 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
             node.tags = json_tags(s);
             node.columns = extract_json_columns(s);
             if !source_name.is_empty() {
-                node.metadata
-                    .insert("source_name".to_string(), Value::String(source_name.clone()));
+                node.metadata.insert(
+                    "source_name".to_string(),
+                    Value::String(source_name.clone()),
+                );
             }
             node.metadata
                 .insert("layer".to_string(), Value::String("source".to_string()));
             insert_manifest_governance_meta(s, &mut node);
             if !source_name.is_empty() && !name.is_empty() {
-                known_id_by_src.insert((source_name.to_lowercase(), name.to_lowercase()), uid.clone());
+                known_id_by_src.insert(
+                    (source_name.to_lowercase(), name.to_lowercase()),
+                    uid.clone(),
+                );
             }
             known_id_by_name.insert(name.to_lowercase(), uid.clone());
             nodes.insert(uid.clone(), node);
@@ -615,8 +640,10 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                 .map(|s| s.trim().to_lowercase())
                 .unwrap_or_default();
             if !materialized.is_empty() {
-                node.metadata
-                    .insert("materialized".to_string(), Value::String(materialized.clone()));
+                node.metadata.insert(
+                    "materialized".to_string(),
+                    Value::String(materialized.clone()),
+                );
             }
             let layer = classify_dbt_layer(
                 node.node_type,
@@ -806,11 +833,15 @@ pub fn parse_dbt_manifest(content: &str, source: &str) -> Result<DataFlowGraph, 
                         if !dn.database.is_empty() && !dn.schema.is_empty() {
                             // also index compiled FQN database.schema.name -> uid
                             local_by_name.insert(
-                                format!("{}.{}.{}", dn.database, dn.schema, dn.label).to_lowercase(),
+                                format!("{}.{}.{}", dn.database, dn.schema, dn.label)
+                                    .to_lowercase(),
                                 d.clone(),
                             );
                         }
-                        local_by_name.insert(format!("{}.{}", dn.schema, dn.label).to_lowercase(), d.clone());
+                        local_by_name.insert(
+                            format!("{}.{}", dn.schema, dn.label).to_lowercase(),
+                            d.clone(),
+                        );
                     }
                 }
             }
@@ -956,7 +987,10 @@ fn cte_definitions(raw: &str) -> HashMap<String, &str> {
             if open >= 2 && tokens[open - 1].is_kw("as") && tokens[open - 2].is_ident() {
                 let key = tokens[open - 2].value.to_lowercase();
                 let value = raw[tokens[open].pos + 1..token.pos].trim();
-                definitions.entry(key).and_modify(|body| *body = "").or_insert(value);
+                definitions
+                    .entry(key)
+                    .and_modify(|body| *body = "")
+                    .or_insert(value);
             }
         }
     }
@@ -1041,11 +1075,20 @@ impl DbtGraph {
         if !ctes.is_empty() {
             let definitions = cte_definitions(target.definition.as_deref().unwrap_or(""));
             for node in &mut ctes {
-                node.definition = definitions.get(&node.label.to_lowercase())
-                    .filter(|sql| !sql.is_empty()).map(|sql| (*sql).to_owned());
-                let parent = node.id.rsplit_once("::cte::").map_or(id, |(parent, _)| parent);
+                node.definition = definitions
+                    .get(&node.label.to_lowercase())
+                    .filter(|sql| !sql.is_empty())
+                    .map(|sql| (*sql).to_owned());
+                let parent = node
+                    .id
+                    .rsplit_once("::cte::")
+                    .map_or(id, |(parent, _)| parent);
                 node.metadata.insert("parent_id".into(), parent.into());
-                let path = node.id.strip_prefix(id).unwrap_or(&node.label).replace("::cte::", ".");
+                let path = node
+                    .id
+                    .strip_prefix(id)
+                    .unwrap_or(&node.label)
+                    .replace("::cte::", ".");
                 node.full_name = format!("{}{path}", target.full_name);
             }
             for node in ctes {

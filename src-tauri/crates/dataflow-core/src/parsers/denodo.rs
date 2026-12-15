@@ -8,9 +8,42 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 const SQL_KEYWORDS_SKIP: &[&str] = &[
-    "select", "with", "values", "lateral", "unnest", "table", "dual", "only", "where", "on", "using", "as", "set",
-    "flatten", "join", "inner", "left", "right", "full", "outer", "cross", "natural", "union", "intersect", "except",
-    "group", "order", "having", "limit", "offset", "fetch", "context", "sql", "true", "false", "null",
+    "select",
+    "with",
+    "values",
+    "lateral",
+    "unnest",
+    "table",
+    "dual",
+    "only",
+    "where",
+    "on",
+    "using",
+    "as",
+    "set",
+    "flatten",
+    "join",
+    "inner",
+    "left",
+    "right",
+    "full",
+    "outer",
+    "cross",
+    "natural",
+    "union",
+    "intersect",
+    "except",
+    "group",
+    "order",
+    "having",
+    "limit",
+    "offset",
+    "fetch",
+    "context",
+    "sql",
+    "true",
+    "false",
+    "null",
 ];
 
 const CLAUSE_STOP_WORDS: &[&str] = &[
@@ -34,9 +67,35 @@ const CLAUSE_STOP_WORDS: &[&str] = &[
 ];
 
 const EXPRESSION_KEYWORDS: &[&str] = &[
-    "case", "when", "then", "else", "end", "and", "or", "not", "is", "in", "between", "like",
-    "distinct", "cast", "over", "by", "asc", "desc", "partition", "nulls", "first", "last",
-    "rows", "range", "unbounded", "preceding", "following", "current", "row",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "and",
+    "or",
+    "not",
+    "is",
+    "in",
+    "between",
+    "like",
+    "distinct",
+    "cast",
+    "over",
+    "by",
+    "asc",
+    "desc",
+    "partition",
+    "nulls",
+    "first",
+    "last",
+    "rows",
+    "range",
+    "unbounded",
+    "preceding",
+    "following",
+    "current",
+    "row",
 ];
 
 const JOIN_MODIFIERS: &[&str] = &[
@@ -188,7 +247,10 @@ pub fn tokenize_vql(text: &str) -> Vec<VqlToken> {
         if ch.is_ascii_digit() {
             let start = i;
             i += 1;
-            while i < n && (bytes[i].is_ascii_digit() || (bytes[i] == b'.' && i + 1 < n && bytes[i + 1].is_ascii_digit())) {
+            while i < n
+                && (bytes[i].is_ascii_digit()
+                    || (bytes[i] == b'.' && i + 1 < n && bytes[i + 1].is_ascii_digit()))
+            {
                 i += 1;
             }
             tokens.push(VqlToken {
@@ -201,7 +263,9 @@ pub fn tokenize_vql(text: &str) -> Vec<VqlToken> {
         if ch.is_ascii_alphabetic() || ch == b'_' {
             let start = i;
             i += 1;
-            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$') {
+            while i < n
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
                 i += 1;
             }
             tokens.push(VqlToken {
@@ -313,7 +377,10 @@ fn parse_vql_columns(schema_tokens: &[VqlToken]) -> Vec<ColumnInfo> {
             continue;
         }
         let low = item[0].lower();
-        if matches!(low.as_str(), "constraint" | "primary" | "foreign" | "unique" | "check") {
+        if matches!(
+            low.as_str(),
+            "constraint" | "primary" | "foreign" | "unique" | "check"
+        ) {
             continue;
         }
         let col_name = item[0].value.clone();
@@ -351,7 +418,11 @@ fn guess_denodo_type(base_name: &str) -> NodeType {
         || low.starts_with("u_")
     {
         NodeType::View
-    } else if low.starts_with("t_") || low.starts_with("it_") || low.starts_with("ft_") || low.starts_with("i_") {
+    } else if low.starts_with("t_")
+        || low.starts_with("it_")
+        || low.starts_with("ft_")
+        || low.starts_with("i_")
+    {
         NodeType::Table
     } else if low.contains("view") {
         NodeType::View
@@ -428,14 +499,18 @@ impl DenodoParser {
                     if node_type == NodeType::Cte {
                         existing.node_type = NodeType::Cte;
                         existing.database.clear();
-                    } else if (!is_dependency && node_type.priority() >= existing.node_type.priority())
+                    } else if (!is_dependency
+                        && node_type.priority() >= existing.node_type.priority())
                         || (matches!(existing.node_type, NodeType::Unknown | NodeType::External)
                             && node_type.priority() > existing.node_type.priority())
                     {
                         existing.node_type = node_type;
                     }
                 }
-                if existing.database.is_empty() && !db.is_empty() && existing.node_type != NodeType::Cte {
+                if existing.database.is_empty()
+                    && !db.is_empty()
+                    && existing.node_type != NodeType::Cte
+                {
                     existing.database = db;
                 }
                 if !is_dependency {
@@ -510,7 +585,16 @@ impl DenodoParser {
 
         if clean_parts.len() > 1 {
             let qual = format!("{}.{base_name}", clean_parts[0]);
-            return self.register_node(&qual, guessed, true, None, String::new(), String::new(), Vec::new(), false);
+            return self.register_node(
+                &qual,
+                guessed,
+                true,
+                None,
+                String::new(),
+                String::new(),
+                Vec::new(),
+                false,
+            );
         }
 
         let low = base_name.to_lowercase();
@@ -529,7 +613,10 @@ impl DenodoParser {
             }
             if !candidates.is_empty() && !current_db.is_empty() {
                 let prefix = format!("{}.", current_db.to_lowercase());
-                if let Some(found) = candidates.iter().find(|c| c.to_lowercase().starts_with(&prefix)) {
+                if let Some(found) = candidates
+                    .iter()
+                    .find(|c| c.to_lowercase().starts_with(&prefix))
+                {
                     return found.clone();
                 }
             }
@@ -564,7 +651,8 @@ impl DenodoParser {
         let key = (source.to_string(), target.to_string(), kind);
         match self.edges.get_mut(&key) {
             None => {
-                self.edges.insert(key, merge_column_mappings(&[], &mappings));
+                self.edges
+                    .insert(key, merge_column_mappings(&[], &mappings));
             }
             Some(existing) if !mappings.is_empty() => {
                 *existing = merge_column_mappings(existing, &mappings);
@@ -588,7 +676,10 @@ impl DenodoParser {
             {
                 if let Some(end) = match_paren_tokens(tokens, i) {
                     let inner = &tokens[i + 1..end];
-                    if inner.iter().any(|t| matches!(t.lower().as_str(), "from" | "join" | "with")) {
+                    if inner
+                        .iter()
+                        .any(|t| matches!(t.lower().as_str(), "from" | "join" | "with"))
+                    {
                         self.parse_query_tokens(inner, target_id, target_db, local_ctes, true);
                         i = end + 1;
                         continue;
@@ -649,7 +740,8 @@ impl DenodoParser {
                     break;
                 }
                 let Some(body_end) = match_paren_tokens(tokens, scan) else {
-                    self.warnings.push(format!("Unclosed parenthesis in CTE '{cte_name}'"));
+                    self.warnings
+                        .push(format!("Unclosed parenthesis in CTE '{cte_name}'"));
                     break;
                 };
                 let cte_body = &tokens[scan + 1..body_end];
@@ -673,9 +765,10 @@ impl DenodoParser {
                 );
                 cte_node.definition = Some(cte_def);
                 cte_node.columns = declared_cols;
-                cte_node
-                    .metadata
-                    .insert("parent_id".to_string(), serde_json::Value::String(target_id.to_string()));
+                cte_node.metadata.insert(
+                    "parent_id".to_string(),
+                    serde_json::Value::String(target_id.to_string()),
+                );
                 self.nodes.insert(cte_id.clone(), cte_node);
 
                 let (inferred_cols, _) =
@@ -715,14 +808,18 @@ impl DenodoParser {
             if depth == 0 {
                 if tok.is_kw("SQL")
                     && b_i + 1 < rest.len()
-                    && matches!(rest[b_i + 1].lower().as_str(), "union" | "intersect" | "except")
+                    && matches!(
+                        rest[b_i + 1].lower().as_str(),
+                        "union" | "intersect" | "except"
+                    )
                 {
                     if !cur_branch.is_empty() {
                         branches.push(cur_branch);
                         cur_branch = Vec::new();
                     }
                     b_i += 2;
-                    if b_i < rest.len() && matches!(rest[b_i].lower().as_str(), "all" | "distinct") {
+                    if b_i < rest.len() && matches!(rest[b_i].lower().as_str(), "all" | "distinct")
+                    {
                         b_i += 1;
                     }
                     continue;
@@ -733,7 +830,8 @@ impl DenodoParser {
                         cur_branch = Vec::new();
                     }
                     b_i += 1;
-                    if b_i < rest.len() && matches!(rest[b_i].lower().as_str(), "all" | "distinct") {
+                    if b_i < rest.len() && matches!(rest[b_i].lower().as_str(), "all" | "distinct")
+                    {
                         b_i += 1;
                     }
                     continue;
@@ -748,7 +846,8 @@ impl DenodoParser {
 
         let mut first_res: SubqueryOutput = (Vec::new(), HashMap::new());
         for (b_idx, branch) in branches.into_iter().enumerate() {
-            let res = self.parse_select_branch(&branch, target_id, target_db, &local_ctes, emit_edges);
+            let res =
+                self.parse_select_branch(&branch, target_id, target_db, &local_ctes, emit_edges);
             if b_idx == 0 {
                 first_res = res;
             }
@@ -764,7 +863,10 @@ impl DenodoParser {
         local_ctes: &HashMap<String, String>,
         emit_edges: bool,
     ) -> SubqueryOutput {
-        while tokens.len() >= 2 && tokens[0].is_sym("(") && match_paren_tokens(tokens, 0) == Some(tokens.len() - 1) {
+        while tokens.len() >= 2
+            && tokens[0].is_sym("(")
+            && match_paren_tokens(tokens, 0) == Some(tokens.len() - 1)
+        {
             tokens = &tokens[1..tokens.len() - 1];
         }
         if tokens.is_empty() {
@@ -778,7 +880,13 @@ impl DenodoParser {
             return (Vec::new(), HashMap::new());
         }
         if tokens[pos].is_kw("WITH") {
-            return self.parse_query_tokens(&tokens[pos..], target_id, target_db, local_ctes, emit_edges);
+            return self.parse_query_tokens(
+                &tokens[pos..],
+                target_id,
+                target_db,
+                local_ctes,
+                emit_edges,
+            );
         }
         if !tokens[pos].is_kw("SELECT") {
             self.scan_subqueries_in_expr(tokens, target_id, target_db, local_ctes);
@@ -881,10 +989,12 @@ impl DenodoParser {
                     return cur_pos + 1;
                 };
                 let sub_toks = &tokens[cur_pos + 1..end_p];
-                let sub_res = this.parse_query_tokens(sub_toks, target_id, target_db, local_ctes, emit_edges);
+                let sub_res =
+                    this.parse_query_tokens(sub_toks, target_id, target_db, local_ctes, emit_edges);
                 cur_pos = end_p + 1;
                 let mut alias = String::new();
-                if cur_pos + 1 < n && tokens[cur_pos].is_kw("AS") && tokens[cur_pos + 1].is_ident() {
+                if cur_pos + 1 < n && tokens[cur_pos].is_kw("AS") && tokens[cur_pos + 1].is_ident()
+                {
                     alias = tokens[cur_pos + 1].lower();
                     cur_pos += 2;
                 } else if cur_pos < n
@@ -929,7 +1039,9 @@ impl DenodoParser {
                 if emit_edges {
                     this.add_edge(&src_id, target_id, EdgeKind::Dependency, Vec::new());
                 }
-                alias_map.entry(base.to_lowercase()).or_insert_with(|| src_id.clone());
+                alias_map
+                    .entry(base.to_lowercase())
+                    .or_insert_with(|| src_id.clone());
             }
 
             if next_pos + 1 < n && tokens[next_pos].is_kw("AS") && tokens[next_pos + 1].is_ident() {
@@ -941,7 +1053,10 @@ impl DenodoParser {
                 && tokens[next_pos].is_ident()
                 && !CLAUSE_STOP_WORDS.contains(&tokens[next_pos].lower().as_str())
                 && !JOIN_MODIFIERS.contains(&tokens[next_pos].lower().as_str())
-                && !matches!(tokens[next_pos].lower().as_str(), "join" | "on" | "using" | "sql")
+                && !matches!(
+                    tokens[next_pos].lower().as_str(),
+                    "join" | "on" | "using" | "sql"
+                )
             {
                 if !src_id.is_empty() {
                     alias_map.insert(tokens[next_pos].lower(), src_id);
@@ -1063,62 +1178,75 @@ impl DenodoParser {
             }
         };
 
-        let resolve_col = |this: &Self, alias_key: &str, col_name: &str, tx: &str| -> Vec<ColOrigin> {
-            let clow = col_name.to_lowercase();
-            if !alias_key.is_empty() {
-                if let Some((_sc, sorig)) = subquery_outputs.get(alias_key) {
-                    return sorig
-                        .get(&clow)
-                        .map(|vec| {
-                            vec.iter()
-                                .map(|(sid, scol, stx)| {
-                                    (
-                                        sid.clone(),
-                                        scol.clone(),
-                                        if tx != "direct" { tx.to_string() } else { stx.clone() },
-                                    )
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
+        let resolve_col =
+            |this: &Self, alias_key: &str, col_name: &str, tx: &str| -> Vec<ColOrigin> {
+                let clow = col_name.to_lowercase();
+                if !alias_key.is_empty() {
+                    if let Some((_sc, sorig)) = subquery_outputs.get(alias_key) {
+                        return sorig
+                            .get(&clow)
+                            .map(|vec| {
+                                vec.iter()
+                                    .map(|(sid, scol, stx)| {
+                                        (
+                                            sid.clone(),
+                                            scol.clone(),
+                                            if tx != "direct" {
+                                                tx.to_string()
+                                            } else {
+                                                stx.clone()
+                                            },
+                                        )
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                    }
+                    if let Some(sid) = alias_map.get(alias_key) {
+                        return vec![(sid.clone(), col_name.to_string(), tx.to_string())];
+                    }
+                    return Vec::new();
                 }
-                if let Some(sid) = alias_map.get(alias_key) {
-                    return vec![(sid.clone(), col_name.to_string(), tx.to_string())];
-                }
-                return Vec::new();
-            }
-            let mut sub_hits = Vec::new();
-            for (_sc, sorig) in subquery_outputs.values() {
-                if let Some(vec) = sorig.get(&clow) {
-                    for (sid, scol, stx) in vec {
-                        sub_hits.push((
-                            sid.clone(),
-                            scol.clone(),
-                            if tx != "direct" { tx.to_string() } else { stx.clone() },
-                        ));
+                let mut sub_hits = Vec::new();
+                for (_sc, sorig) in subquery_outputs.values() {
+                    if let Some(vec) = sorig.get(&clow) {
+                        for (sid, scol, stx) in vec {
+                            sub_hits.push((
+                                sid.clone(),
+                                scol.clone(),
+                                if tx != "direct" {
+                                    tx.to_string()
+                                } else {
+                                    stx.clone()
+                                },
+                            ));
+                        }
                     }
                 }
-            }
-            if !sub_hits.is_empty() {
-                return sub_hits;
-            }
-            let matching: Vec<&String> = direct_sources
-                .iter()
-                .filter(|sid| {
-                    this.nodes
-                        .get(sid.as_str())
-                        .map(|nd| nd.columns.iter().any(|c| c.name.to_lowercase() == clow))
-                        .unwrap_or(false)
-                })
-                .collect();
-            if matching.len() == 1 {
-                return vec![(matching[0].clone(), col_name.to_string(), tx.to_string())];
-            }
-            if direct_sources.len() == 1 {
-                return vec![(direct_sources[0].clone(), col_name.to_string(), tx.to_string())];
-            }
-            Vec::new()
-        };
+                if !sub_hits.is_empty() {
+                    return sub_hits;
+                }
+                let matching: Vec<&String> = direct_sources
+                    .iter()
+                    .filter(|sid| {
+                        this.nodes
+                            .get(sid.as_str())
+                            .map(|nd| nd.columns.iter().any(|c| c.name.to_lowercase() == clow))
+                            .unwrap_or(false)
+                    })
+                    .collect();
+                if matching.len() == 1 {
+                    return vec![(matching[0].clone(), col_name.to_string(), tx.to_string())];
+                }
+                if direct_sources.len() == 1 {
+                    return vec![(
+                        direct_sources[0].clone(),
+                        col_name.to_string(),
+                        tx.to_string(),
+                    )];
+                }
+                Vec::new()
+            };
 
         for item in split_top_level_commas(proj_tokens) {
             if item.is_empty() {
@@ -1234,7 +1362,10 @@ impl DenodoParser {
                     TokKind::Word | TokKind::Quoted | TokKind::Number | TokKind::StringLit
                 ) || item[item.len() - 2].is_sym(")"))
                 && !item[item.len() - 2].is_sym(".")
-                && !matches!(item[item.len() - 1].lower().as_str(), "end" | "null" | "true" | "false")
+                && !matches!(
+                    item[item.len() - 1].lower().as_str(),
+                    "end" | "null" | "true" | "false"
+                )
                 && !(item.len() == 3 && item[1].is_sym("."))
             {
                 out_name = item[item.len() - 1].value.clone();
@@ -1367,10 +1498,13 @@ impl DenodoParser {
                     }
                     let low = tok.lower();
                     let is_type = (t_i > 0 && expr_toks[t_i - 1].is_kw("as"))
-                        || (t_i > 1 && expr_toks[t_i - 2].is_sym(":") && expr_toks[t_i - 1].is_sym(":"));
-                    if !is_type && (tok.kind == TokKind::Quoted
-                        || (!SQL_KEYWORDS_SKIP.contains(&low.as_str())
-                            && !EXPRESSION_KEYWORDS.contains(&low.as_str())))
+                        || (t_i > 1
+                            && expr_toks[t_i - 2].is_sym(":")
+                            && expr_toks[t_i - 1].is_sym(":"));
+                    if !is_type
+                        && (tok.kind == TokKind::Quoted
+                            || (!SQL_KEYWORDS_SKIP.contains(&low.as_str())
+                                && !EXPRESSION_KEYWORDS.contains(&low.as_str())))
                     {
                         for (sid, scol, stx) in resolve_col(self, "", &tok.value, tx) {
                             record(
@@ -1398,7 +1532,10 @@ impl DenodoParser {
         let mut vals = Vec::new();
         let mut i = 0;
         while i + 2 < tokens.len() {
-            if tokens[i].is_kw(key) && tokens[i + 1].is_sym("=") && tokens[i + 2].kind == TokKind::StringLit {
+            if tokens[i].is_kw(key)
+                && tokens[i + 1].is_sym("=")
+                && tokens[i + 2].kind == TokKind::StringLit
+            {
                 vals.push(tokens[i + 2].value.clone());
                 i += 3;
                 continue;
@@ -1432,7 +1569,8 @@ impl DenodoParser {
 
     fn process_statement(&mut self, tokens: &[VqlToken], raw_stmt: &str) {
         static DESC_SRC_RE: OnceLock<Regex> = OnceLock::new();
-        let desc_src_re = DESC_SRC_RE.get_or_init(|| Regex::new(r"(?is)source>>(.*?)<<source").unwrap());
+        let desc_src_re =
+            DESC_SRC_RE.get_or_init(|| Regex::new(r"(?is)source>>(.*?)<<source").unwrap());
 
         if tokens.is_empty() {
             return;
@@ -1477,7 +1615,11 @@ impl DenodoParser {
             }
             let target_id = self.register_node(
                 &parts.join("."),
-                if is_view { NodeType::View } else { NodeType::Table },
+                if is_view {
+                    NodeType::View
+                } else {
+                    NodeType::Table
+                },
                 true,
                 Some(raw_stmt.to_string()),
                 String::new(),
@@ -1494,7 +1636,8 @@ impl DenodoParser {
                 if tokens[k].is_kw("SET") && tokens[k + 1].is_kw("IMPLEMENTATION") {
                     let (impl_parts, _) = read_dotted_ident(tokens, k + 2);
                     if !impl_parts.is_empty() {
-                        let impl_id = self.resolve_dependency(&impl_parts, &target_db, Some(NodeType::View));
+                        let impl_id =
+                            self.resolve_dependency(&impl_parts, &target_db, Some(NodeType::View));
                         self.add_edge(&impl_id, &target_id, EdgeKind::Implementation, Vec::new());
                     }
                 }
@@ -1518,8 +1661,14 @@ impl DenodoParser {
                 NodeType::Datasource,
                 false,
                 Some(raw_stmt.to_string()),
-                folders.last().map(|s| s.trim().to_string()).unwrap_or_default(),
-                descs.last().map(|s| s.trim().to_string()).unwrap_or_default(),
+                folders
+                    .last()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default(),
+                descs
+                    .last()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default(),
                 Vec::new(),
                 true,
             );
@@ -1551,8 +1700,14 @@ impl DenodoParser {
                 NodeType::Wrapper,
                 false,
                 Some(raw_stmt.to_string()),
-                folders.last().map(|s| s.trim().to_string()).unwrap_or_default(),
-                descs.last().map(|s| s.trim().to_string()).unwrap_or_default(),
+                folders
+                    .last()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default(),
+                descs
+                    .last()
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default(),
                 cols,
                 true,
             );
@@ -1562,8 +1717,13 @@ impl DenodoParser {
                 .map(|nd| nd.database.clone())
                 .unwrap_or_else(|| self.current_db.clone());
             for ds_name in self.extract_kv_ident(tokens, "DATASOURCENAME") {
-                let ds_parts: Vec<String> = ds_name.split('.').filter(|s| !s.is_empty()).map(String::from).collect();
-                let ds_id = self.resolve_dependency(&ds_parts, &wrapper_db, Some(NodeType::Datasource));
+                let ds_parts: Vec<String> = ds_name
+                    .split('.')
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect();
+                let ds_id =
+                    self.resolve_dependency(&ds_parts, &wrapper_db, Some(NodeType::Datasource));
                 self.add_edge(&ds_id, &wrapper_id, EdgeKind::WrapperSource, Vec::new());
             }
             return;
@@ -1581,7 +1741,10 @@ impl DenodoParser {
                         let (p2, np2) = read_dotted_ident(tokens, np1);
                         if !p2.is_empty()
                             && np1 < n
-                            && !matches!(tokens[np1].lower().as_str(), "description" | "preconditions" | "add" | "alter")
+                            && !matches!(
+                                tokens[np1].lower().as_str(),
+                                "description" | "preconditions" | "add" | "alter"
+                            )
                         {
                             endpoints.push(p2);
                             k = np2;
@@ -1608,8 +1771,10 @@ impl DenodoParser {
                 } else {
                     self.current_db.clone()
                 };
-                let ep1_id = self.resolve_dependency(&endpoints[0], &assoc_db, Some(NodeType::View));
-                let ep2_id = self.resolve_dependency(&endpoints[1], &assoc_db, Some(NodeType::View));
+                let ep1_id =
+                    self.resolve_dependency(&endpoints[0], &assoc_db, Some(NodeType::View));
+                let ep2_id =
+                    self.resolve_dependency(&endpoints[1], &assoc_db, Some(NodeType::View));
                 self.add_edge(&ep1_id, &ep2_id, EdgeKind::Association, Vec::new());
             }
             return;
@@ -1624,7 +1789,12 @@ impl DenodoParser {
             is_view = true;
             pos += 1;
         } else {
-            while pos < n && matches!(tokens[pos].lower().as_str(), "materialized" | "external" | "temporary" | "temp") {
+            while pos < n
+                && matches!(
+                    tokens[pos].lower().as_str(),
+                    "materialized" | "external" | "temporary" | "temp"
+                )
+            {
                 pos += 1;
             }
             if pos < n && tokens[pos].is_kw("TABLE") {
@@ -1656,9 +1826,15 @@ impl DenodoParser {
         }
 
         let folders = self.extract_kv_string(tokens, "FOLDER");
-        let folder = folders.last().map(|s| s.trim().to_string()).unwrap_or_default();
+        let folder = folders
+            .last()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let descs = self.extract_kv_string(tokens, "DESCRIPTION");
-        let description = descs.last().map(|s| s.trim().to_string()).unwrap_or_default();
+        let description = descs
+            .last()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
         let dlq_vals = self.extract_kv_string(tokens, "DATA_LOAD_QUERY");
 
         let mut wrapper_refs: Vec<Vec<String>> = Vec::new();
@@ -1731,7 +1907,8 @@ impl DenodoParser {
                 if tokens[k].is_kw("SET") && tokens[k + 1].is_kw("IMPLEMENTATION") {
                     let (impl_parts, _) = read_dotted_ident(tokens, k + 2);
                     if !impl_parts.is_empty() {
-                        let impl_id = self.resolve_dependency(&impl_parts, &target_db, Some(NodeType::View));
+                        let impl_id =
+                            self.resolve_dependency(&impl_parts, &target_db, Some(NodeType::View));
                         self.add_edge(&impl_id, &target_id, EdgeKind::Implementation, Vec::new());
                     }
                 }
@@ -1766,7 +1943,8 @@ impl DenodoParser {
         }
 
         if !query_slice.is_empty() {
-            let (out_cols, _) = self.parse_query_tokens(query_slice, &target_id, &target_db, &HashMap::new(), true);
+            let (out_cols, _) =
+                self.parse_query_tokens(query_slice, &target_id, &target_db, &HashMap::new(), true);
             if !out_cols.is_empty() {
                 if let Some(nd) = self.nodes.get_mut(&target_id) {
                     nd.columns = merge_columns(&nd.columns, &out_cols);
@@ -1775,7 +1953,13 @@ impl DenodoParser {
         } else if !is_view {
             for dlq in dlq_vals {
                 let dlq_tokens = tokenize_vql(&dlq);
-                let (out_cols, _) = self.parse_query_tokens(&dlq_tokens, &target_id, &target_db, &HashMap::new(), true);
+                let (out_cols, _) = self.parse_query_tokens(
+                    &dlq_tokens,
+                    &target_id,
+                    &target_db,
+                    &HashMap::new(),
+                    true,
+                );
                 if !out_cols.is_empty() {
                     if let Some(nd) = self.nodes.get_mut(&target_id) {
                         nd.columns = merge_columns(&nd.columns, &out_cols);
@@ -1794,7 +1978,9 @@ impl DenodoParser {
             .unwrap()
         });
         if content.trim().is_empty() || !valid_kw.is_match(content) {
-            return Err("Invalid SQL/VQL: content is empty or contains no SQL keywords.".to_string());
+            return Err(
+                "Invalid SQL/VQL: content is empty or contains no SQL keywords.".to_string(),
+            );
         }
 
         let tokens = tokenize_vql(content);
@@ -1806,7 +1992,8 @@ impl DenodoParser {
             if *kind != EdgeKind::Implementation || !mappings.is_empty() {
                 continue;
             }
-            let (Some(src_node), Some(tgt_node)) = (self.nodes.get(src_id), self.nodes.get(tgt_id)) else {
+            let (Some(src_node), Some(tgt_node)) = (self.nodes.get(src_id), self.nodes.get(tgt_id))
+            else {
                 continue;
             };
             if src_node.columns.is_empty() || tgt_node.columns.is_empty() {

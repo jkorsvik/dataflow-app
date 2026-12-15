@@ -119,11 +119,7 @@ fn trace_column_lineage(
 }
 
 #[tauri::command]
-fn paths_between(
-    graph: DataFlowGraph,
-    start_id: String,
-    end_id: String,
-) -> PathsBetweenResult {
+fn paths_between(graph: DataFlowGraph, start_id: String, end_id: String) -> PathsBetweenResult {
     find_paths_between(&graph, &start_id, &end_id)
 }
 
@@ -155,28 +151,39 @@ mod tests {
     #[test]
     fn parses_denodo_four_layer_architecture_and_columns() {
         let samples = get_samples();
-        let denodo = samples.iter().find(|s| s.id == "denodo_enterprise").unwrap();
+        let denodo = samples
+            .iter()
+            .find(|s| s.id == "denodo_enterprise")
+            .unwrap();
         let g = parse_content(&denodo.content, Dialect::Denodo, "enterprise.vql").unwrap();
         assert_eq!(g.version, "2.1");
 
-        let ds = g.nodes.iter().find(|n| n.id == "raw_erp.ds_postgres_erp").unwrap();
+        let ds = g
+            .nodes
+            .iter()
+            .find(|n| n.id == "raw_erp.ds_postgres_erp")
+            .unwrap();
         assert_eq!(ds.node_type, NodeType::Datasource);
 
-        let wrap = g.nodes.iter().find(|n| n.id == "raw_erp.w_customers").unwrap();
+        let wrap = g
+            .nodes
+            .iter()
+            .find(|n| n.id == "raw_erp.w_customers")
+            .unwrap();
         assert_eq!(wrap.node_type, NodeType::Wrapper);
 
-        let bv = g.nodes.iter().find(|n| n.id == "raw_erp.t_customers").unwrap();
+        let bv = g
+            .nodes
+            .iter()
+            .find(|n| n.id == "raw_erp.t_customers")
+            .unwrap();
         assert_eq!(bv.node_type, NodeType::BaseView);
         assert!(bv.columns.iter().any(|c| c.name == "email"));
 
-        assert!(g
-            .edges
-            .iter()
-            .any(|e| e.source == "raw_erp.w_customers" && e.target == "raw_erp.t_customers" && e.kind == EdgeKind::WrapperSource));
-        assert!(g
-            .edges
-            .iter()
-            .any(|e| e.kind == EdgeKind::Association));
+        assert!(g.edges.iter().any(|e| e.source == "raw_erp.w_customers"
+            && e.target == "raw_erp.t_customers"
+            && e.kind == EdgeKind::WrapperSource));
+        assert!(g.edges.iter().any(|e| e.kind == EdgeKind::Association));
         assert!(g
             .edges
             .iter()
@@ -196,13 +203,20 @@ mod tests {
     #[test]
     fn traces_postgres_pk_fk_and_column_lineage() {
         let samples = get_samples();
-        let pg = samples.iter().find(|s| s.id == "postgres_ecommerce").unwrap();
+        let pg = samples
+            .iter()
+            .find(|s| s.id == "postgres_ecommerce")
+            .unwrap();
         let g = parse_content(&pg.content, Dialect::Postgres, "ecom.sql").unwrap();
 
         let orders = g.nodes.iter().find(|n| n.id == "raw.orders").unwrap();
         let id_col = orders.columns.iter().find(|c| c.name == "id").unwrap();
         assert!(id_col.is_pk);
-        let cust_col = orders.columns.iter().find(|c| c.name == "customer_id").unwrap();
+        let cust_col = orders
+            .columns
+            .iter()
+            .find(|c| c.name == "customer_id")
+            .unwrap();
         assert!(cust_col.is_fk);
         let amt_col = orders.columns.iter().find(|c| c.name == "amount").unwrap();
         assert_eq!(amt_col.description, "Gross order amount before tax");
@@ -210,19 +224,30 @@ mod tests {
         let fk_edge = g
             .edges
             .iter()
-            .find(|e| e.source == "raw.customers" && e.target == "raw.orders" && e.kind == EdgeKind::ForeignKey)
+            .find(|e| {
+                e.source == "raw.customers"
+                    && e.target == "raw.orders"
+                    && e.kind == EdgeKind::ForeignKey
+            })
             .unwrap();
         assert!(fk_edge
             .column_lineage
             .iter()
-            .any(|m| m.source_column == "id" && m.target_column == "customer_id" && m.transform == "join_key"));
+            .any(|m| m.source_column == "id"
+                && m.target_column == "customer_id"
+                && m.transform == "join_key"));
 
         let trace = compute_column_trace(&g, "reporting.v_executive_summary", "total_revenue");
-        assert!(trace.nodes.iter().any(|[nid, col]| nid == "raw.orders" && col == "amount"));
+        assert!(trace
+            .nodes
+            .iter()
+            .any(|[nid, col]| nid == "raw.orders" && col == "amount"));
         assert!(trace.edges.iter().any(|e| e.transform == "aggregation"));
 
         let paths = find_paths_between(&g, "raw.orders", "reporting.v_executive_summary");
-        assert!(paths.node_ids.contains(&"analytics.mv_daily_sales".to_string()));
+        assert!(paths
+            .node_ids
+            .contains(&"analytics.mv_daily_sales".to_string()));
     }
 
     #[test]
@@ -243,12 +268,18 @@ CREATE VIEW daily_tx AS SELECT id, SUM(amount) AS total FROM raw_tx GROUP BY id;
         let dbt = samples.iter().find(|s| s.id == "dbt_manifest").unwrap();
         let g = parse_content(&dbt.content, Dialect::Dbt, "manifest.json").unwrap();
 
-        assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtSemanticModel));
+        assert!(g
+            .nodes
+            .iter()
+            .any(|n| n.node_type == NodeType::DbtSemanticModel));
         assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtMetric));
         assert!(g.nodes.iter().any(|n| n.node_type == NodeType::DbtExposure));
 
         fn layer_of(nd: &dataflow_core::models::Node) -> &str {
-            nd.metadata.get("layer").and_then(|v| v.as_str()).unwrap_or("")
+            nd.metadata
+                .get("layer")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
         }
         for nd in &g.nodes {
             match nd.node_type {
@@ -326,11 +357,25 @@ GROUP BY id
             "raw_vault"
         );
         assert_eq!(
-            classify_dbt_layer(NodeType::DbtModel, "bv_customer_risk", "", "", &[], "incremental"),
+            classify_dbt_layer(
+                NodeType::DbtModel,
+                "bv_customer_risk",
+                "",
+                "",
+                &[],
+                "incremental"
+            ),
             "business_vault"
         );
         assert_eq!(
-            classify_dbt_layer(NodeType::DbtModel, "custom_helper", "", "", &[], "ephemeral"),
+            classify_dbt_layer(
+                NodeType::DbtModel,
+                "custom_helper",
+                "",
+                "",
+                &[],
+                "ephemeral"
+            ),
             "intermediate"
         );
         assert_eq!(
@@ -338,7 +383,14 @@ GROUP BY id
             "dimension"
         );
         assert_eq!(
-            classify_dbt_layer(NodeType::DbtModel, "fct_balances", "", "", &[], "incremental"),
+            classify_dbt_layer(
+                NodeType::DbtModel,
+                "fct_balances",
+                "",
+                "",
+                &[],
+                "incremental"
+            ),
             "fact"
         );
         assert_eq!(
@@ -419,7 +471,10 @@ GROUP BY id
     #[test]
     fn renders_html_and_mermaid() {
         let samples = get_samples();
-        let pg = samples.iter().find(|s| s.id == "postgres_ecommerce").unwrap();
+        let pg = samples
+            .iter()
+            .find(|s| s.id == "postgres_ecommerce")
+            .unwrap();
         let g = parse_content(&pg.content, Dialect::Postgres, "pg.sql").unwrap();
         let html = html_export::render_html(&g, Some("Test <App>"), Some("dark"), &[]).unwrap();
         assert!(html.contains("Test &lt;App&gt;"));
@@ -537,7 +592,8 @@ GROUP BY id
             .iter()
             .find(|s| s.id == "bigquery_clickstream")
             .unwrap();
-        let bqg = parse_content(&bq.content, Dialect::Bigquery, "bigquery_clickstream.sql").unwrap();
+        let bqg =
+            parse_content(&bq.content, Dialect::Bigquery, "bigquery_clickstream.sql").unwrap();
         assert!(bqg.nodes.len() >= 16);
         assert!(bqg.edges.iter().any(|e| !e.column_lineage.is_empty()));
     }

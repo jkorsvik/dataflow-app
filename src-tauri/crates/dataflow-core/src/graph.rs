@@ -16,7 +16,10 @@ fn adjacency(graph: &DataFlowGraph) -> Adjacency {
         up.insert((*id).to_string(), BTreeSet::new());
     }
     for e in &graph.edges {
-        if valid.contains(e.source.as_str()) && valid.contains(e.target.as_str()) && e.source != e.target {
+        if valid.contains(e.source.as_str())
+            && valid.contains(e.target.as_str())
+            && e.source != e.target
+        {
             if let Some(s) = down.get_mut(&e.source) {
                 s.insert(e.target.clone());
             }
@@ -95,7 +98,9 @@ pub fn compute_stats(graph: &DataFlowGraph) -> GraphStats {
     sorted_nodes.sort_by(|a, b| a.id.cmp(&b.id));
 
     for node in sorted_nodes {
-        *types.entry(node.node_type.as_str().to_string()).or_insert(0) += 1;
+        *types
+            .entry(node.node_type.as_str().to_string())
+            .or_insert(0) += 1;
         if !node.database.is_empty() && node.node_type != NodeType::Cte {
             *databases.entry(node.database.clone()).or_insert(0) += 1;
         }
@@ -114,7 +119,11 @@ pub fn compute_stats(graph: &DataFlowGraph) -> GraphStats {
     let edge_count = graph
         .edges
         .iter()
-        .filter(|e| valid.contains(e.source.as_str()) && valid.contains(e.target.as_str()) && e.source != e.target)
+        .filter(|e| {
+            valid.contains(e.source.as_str())
+                && valid.contains(e.target.as_str())
+                && e.source != e.target
+        })
         .count();
 
     GraphStats {
@@ -172,7 +181,11 @@ pub fn resolve_node_ids(graph: &DataFlowGraph, queries: &[String]) -> (Vec<Strin
     (resolved, missing)
 }
 
-fn bfs(adj: &HashMap<String, BTreeSet<String>>, start: &str, max_depth: Option<usize>) -> BTreeSet<String> {
+fn bfs(
+    adj: &HashMap<String, BTreeSet<String>>,
+    start: &str,
+    max_depth: Option<usize>,
+) -> BTreeSet<String> {
     let mut visited = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
     queue.push_back((start.to_string(), 0));
@@ -193,7 +206,11 @@ fn bfs(adj: &HashMap<String, BTreeSet<String>>, start: &str, max_depth: Option<u
     visited
 }
 
-pub fn ancestors(graph: &DataFlowGraph, node_id: &str, max_depth: Option<usize>) -> BTreeSet<String> {
+pub fn ancestors(
+    graph: &DataFlowGraph,
+    node_id: &str,
+    max_depth: Option<usize>,
+) -> BTreeSet<String> {
     let (_, up) = adjacency(graph);
     if !up.contains_key(node_id) {
         return BTreeSet::new();
@@ -201,7 +218,11 @@ pub fn ancestors(graph: &DataFlowGraph, node_id: &str, max_depth: Option<usize>)
     bfs(&up, node_id, max_depth)
 }
 
-pub fn descendants(graph: &DataFlowGraph, node_id: &str, max_depth: Option<usize>) -> BTreeSet<String> {
+pub fn descendants(
+    graph: &DataFlowGraph,
+    node_id: &str,
+    max_depth: Option<usize>,
+) -> BTreeSet<String> {
     let (down, _) = adjacency(graph);
     if !down.contains_key(node_id) {
         return BTreeSet::new();
@@ -231,7 +252,9 @@ pub fn paths_between(graph: &DataFlowGraph, start_id: &str, end_id: &str) -> Pat
     let edges: Vec<Edge> = graph
         .edges
         .iter()
-        .filter(|e| e.source != e.target && on_path.contains(&e.source) && on_path.contains(&e.target))
+        .filter(|e| {
+            e.source != e.target && on_path.contains(&e.source) && on_path.contains(&e.target)
+        })
         .cloned()
         .collect();
     PathsBetweenResult {
@@ -240,7 +263,11 @@ pub fn paths_between(graph: &DataFlowGraph, start_id: &str, end_id: &str) -> Pat
     }
 }
 
-pub fn trace_column_lineage(graph: &DataFlowGraph, node_id: &str, column_name: &str) -> ColumnTraceResult {
+pub fn trace_column_lineage(
+    graph: &DataFlowGraph,
+    node_id: &str,
+    column_name: &str,
+) -> ColumnTraceResult {
     let (resolved, missing) = resolve_node_ids(graph, &[node_id.to_string()]);
     if !missing.is_empty() || resolved.is_empty() || column_name.trim().is_empty() {
         return ColumnTraceResult {
@@ -285,7 +312,12 @@ pub fn trace_column_lineage(graph: &DataFlowGraph, node_id: &str, column_name: &
             down_adj
                 .entry((edge.source.clone(), sc.to_lowercase()))
                 .or_default()
-                .push((edge.target.clone(), tc.clone(), sc.clone(), m.transform.clone()));
+                .push((
+                    edge.target.clone(),
+                    tc.clone(),
+                    sc.clone(),
+                    m.transform.clone(),
+                ));
             up_adj
                 .entry((edge.target.clone(), tc.to_lowercase()))
                 .or_default()
@@ -376,7 +408,10 @@ pub fn trace_column_lineage(graph: &DataFlowGraph, node_id: &str, column_name: &
     }
 }
 
-pub fn topological_order(graph: &DataFlowGraph, subset: Option<&HashSet<String>>) -> (Vec<String>, Vec<Vec<String>>) {
+pub fn topological_order(
+    graph: &DataFlowGraph,
+    subset: Option<&HashSet<String>>,
+) -> (Vec<String>, Vec<Vec<String>>) {
     let all_ids: HashSet<String> = graph.nodes.iter().map(|n| n.id.clone()).collect();
     let node_ids: HashSet<String> = match subset {
         Some(sub) => sub.intersection(&all_ids).cloned().collect(),
@@ -429,7 +464,12 @@ pub fn topological_order(graph: &DataFlowGraph, subset: Option<&HashSet<String>>
     if !remaining.is_empty() {
         let rem_set: HashSet<String> = remaining.iter().cloned().collect();
         let sub = DataFlowGraph {
-            nodes: graph.nodes.iter().filter(|n| rem_set.contains(&n.id)).cloned().collect(),
+            nodes: graph
+                .nodes
+                .iter()
+                .filter(|n| rem_set.contains(&n.id))
+                .cloned()
+                .collect(),
             edges: graph
                 .edges
                 .iter()
@@ -456,8 +496,11 @@ fn drop_name(name: &str, dialect: Dialect) -> Option<String> {
             parts.push(part.to_owned());
             continue;
         }
-        if part.trim() != part || part.contains("--")
-            || !part.chars().all(|c| c.is_alphanumeric() || "_@#$ -".contains(c))
+        if part.trim() != part
+            || part.contains("--")
+            || !part
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_@#$ -".contains(c))
         {
             return None;
         }
@@ -472,7 +515,10 @@ fn drop_name(name: &str, dialect: Dialect) -> Option<String> {
 }
 
 fn comment(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").replace('\0', "")
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('\0', "")
 }
 
 pub fn generate_drop_script(
@@ -486,13 +532,19 @@ pub fn generate_drop_script(
     for target in targets {
         let (matches, _) = resolve_node_ids(graph, std::slice::from_ref(target));
         if matches.len() > 1 {
-            return format!("-- Ambiguous target {}. Use an exact object ID.", comment(target));
+            return format!(
+                "-- Ambiguous target {}. Use an exact object ID.",
+                comment(target)
+            );
         }
         resolved.extend(matches);
     }
     let resolved_dialect = dialect.unwrap_or(graph.dialect);
     let mut lines = vec![
-        format!("-- DataFlow DROP script ({}) — reverse topological order", resolved_dialect.as_str()),
+        format!(
+            "-- DataFlow DROP script ({}) — reverse topological order",
+            resolved_dialect.as_str()
+        ),
         format!("-- Requested targets: {}", comment(&targets.join(", "))),
     ];
 
@@ -526,10 +578,17 @@ pub fn generate_drop_script(
     let (topo, cycles) = topological_order(graph, Some(&paths));
     if !cycles.is_empty() {
         let cycle_str: Vec<String> = cycles.iter().map(|c| c.join(" -> ")).collect();
-        lines.push(format!("-- WARNING: Dependency cycles detected ({}).", comment(&cycle_str.join("; "))));
+        lines.push(format!(
+            "-- WARNING: Dependency cycles detected ({}).",
+            comment(&cycle_str.join("; "))
+        ));
     }
 
-    let suffix = if cascade && matches!(resolved_dialect, Dialect::Postgres | Dialect::Redshift | Dialect::Duckdb) {
+    let suffix = if cascade
+        && matches!(
+            resolved_dialect,
+            Dialect::Postgres | Dialect::Redshift | Dialect::Duckdb
+        ) {
         " CASCADE"
     } else {
         ""
@@ -538,9 +597,15 @@ pub fn generate_drop_script(
     for nid in topo.into_iter().rev() {
         if let Some(node) = node_map.get(nid.as_str()) {
             if !explicit.contains(&nid)
-                && (!include_dependents || matches!(node.node_type,
-                    NodeType::Cte | NodeType::DbtExposure | NodeType::DbtMetric
-                    | NodeType::DbtSemanticModel | NodeType::Datasource))
+                && (!include_dependents
+                    || matches!(
+                        node.node_type,
+                        NodeType::Cte
+                            | NodeType::DbtExposure
+                            | NodeType::DbtMetric
+                            | NodeType::DbtSemanticModel
+                            | NodeType::Datasource
+                    ))
             {
                 continue;
             }
@@ -557,23 +622,22 @@ pub fn generate_drop_script(
                 }
                 match mat.as_str() {
                     "table" | "incremental" => "TABLE",
-                    "materialized_view" => {
-                        "MATERIALIZED VIEW"
-                    }
+                    "materialized_view" => "MATERIALIZED VIEW",
                     "dynamic_table" => "DYNAMIC TABLE",
                     _ => "VIEW",
                 }
             } else {
                 match node.node_type {
-                    NodeType::MaterializedView => {
-                        "MATERIALIZED VIEW"
-                    }
+                    NodeType::MaterializedView => "MATERIALIZED VIEW",
                     NodeType::Wrapper => "WRAPPER",
                     NodeType::View | NodeType::BaseView => "VIEW",
                     NodeType::Datasource => "DATASOURCE",
                     NodeType::Table | NodeType::DbtSeed | NodeType::DbtSnapshot => "TABLE",
                     _ => {
-                        lines.push(format!("-- Skipped non-physical or unresolved object: {}", comment(&node.full_name)));
+                        lines.push(format!(
+                            "-- Skipped non-physical or unresolved object: {}",
+                            comment(&node.full_name)
+                        ));
                         continue;
                     }
                 }
@@ -581,7 +645,8 @@ pub fn generate_drop_script(
             match drop_name(&node.full_name, resolved_dialect) {
                 Some(name) => lines.push(format!("DROP {kw} IF EXISTS {name}{suffix};")),
                 None => lines.push(format!(
-                    "-- Skipped identifier requiring manual review: {}", comment(&node.id)
+                    "-- Skipped identifier requiring manual review: {}",
+                    comment(&node.id)
                 )),
             }
         }
@@ -636,11 +701,8 @@ pub fn render_mermaid(graph: &DataFlowGraph, direction: &str) -> String {
 }
 
 pub fn merge_graphs(mut base: DataFlowGraph, incoming: DataFlowGraph) -> DataFlowGraph {
-    let mut node_map: BTreeMap<String, Node> = base
-        .nodes
-        .into_iter()
-        .map(|n| (n.id.clone(), n))
-        .collect();
+    let mut node_map: BTreeMap<String, Node> =
+        base.nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
     for node in incoming.nodes {
         if let Some(existing) = node_map.get_mut(&node.id) {
             existing.merge_from(node);
@@ -673,8 +735,16 @@ pub fn merge_graphs(mut base: DataFlowGraph, incoming: DataFlowGraph) -> DataFlo
 
     let mut merged = DataFlowGraph {
         version: "2.1".to_string(),
-        source: if base.source.is_empty() { incoming.source } else { base.source },
-        dialect: if base.dialect == Dialect::Auto { incoming.dialect } else { base.dialect },
+        source: if base.source.is_empty() {
+            incoming.source
+        } else {
+            base.source
+        },
+        dialect: if base.dialect == Dialect::Auto {
+            incoming.dialect
+        } else {
+            base.dialect
+        },
         nodes: node_map.into_values().collect(),
         edges: edge_map
             .into_iter()

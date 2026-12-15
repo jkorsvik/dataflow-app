@@ -127,7 +127,9 @@ impl NodeType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
     #[default]
@@ -198,7 +200,10 @@ pub fn merge_columns(existing: &[ColumnInfo], incoming: &[ColumnInfo]) -> Vec<Co
     keys.into_iter().filter_map(|k| map.remove(&k)).collect()
 }
 
-pub fn merge_column_mappings(existing: &[ColumnMapping], incoming: &[ColumnMapping]) -> Vec<ColumnMapping> {
+pub fn merge_column_mappings(
+    existing: &[ColumnMapping],
+    incoming: &[ColumnMapping],
+) -> Vec<ColumnMapping> {
     let mut seen: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut out: Vec<ColumnMapping> = Vec::new();
     for m in existing.iter().chain(incoming.iter()) {
@@ -251,7 +256,12 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn new(id: impl Into<String>, label: impl Into<String>, full_name: impl Into<String>, node_type: NodeType) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        full_name: impl Into<String>,
+        node_type: NodeType,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
@@ -269,7 +279,9 @@ impl Node {
     }
 
     pub fn merge_from(&mut self, incoming: Node) {
-        if self.node_type != NodeType::Cte && incoming.node_type.priority() >= self.node_type.priority() {
+        if self.node_type != NodeType::Cte
+            && incoming.node_type.priority() >= self.node_type.priority()
+        {
             self.node_type = incoming.node_type;
         }
         if incoming.full_name.len() > self.full_name.len() {

@@ -282,7 +282,14 @@ fn col_map(cols: &[(&str, &str)]) -> serde_json::Value {
 
 type ColSpec<'a> = (&'a str, &'a str);
 type SourceSpec<'a> = (&'a str, &'a str, &'a str, &'a [ColSpec<'a>]);
-type MatModelRow<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a str, &'a [ColSpec<'a>]);
+type MatModelRow<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a [&'a str],
+    &'a str,
+    &'a [ColSpec<'a>],
+);
 type SimpleModelRow<'a> = (&'a str, &'a str, &'a [&'a str], &'a str, &'a [ColSpec<'a>]);
 
 struct ManifestModelSpec<'a> {
@@ -367,42 +374,399 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     // 36 Sources across 6 source systems and 6 domains -> 36 1:1 Staging views
     let source_specs: &[SourceSpec<'_>] = &[
-        ("core_bank", "account_balances", "liquidity", &[("account_id", "STRING"), ("customer_id", "STRING"), ("year_month", "STRING"), ("balance_nok", "NUMERIC"), ("currency_code", "STRING")]),
-        ("core_bank", "deposit_accounts", "liquidity", &[("account_id", "STRING"), ("customer_id", "STRING"), ("product_code", "STRING"), ("opened_date", "DATE")]),
-        ("core_bank", "gl_ledger_entries", "liquidity", &[("entry_id", "STRING"), ("account_id", "STRING"), ("year_month", "STRING"), ("posted_nok", "NUMERIC")]),
-        ("core_bank", "intraday_cashflows", "liquidity", &[("flow_id", "STRING"), ("account_id", "STRING"), ("value_ts", "TIMESTAMP"), ("inflow_nok", "NUMERIC")]),
-        ("core_bank", "nostro_positions", "liquidity", &[("nostro_id", "STRING"), ("currency_code", "STRING"), ("closing_nok", "NUMERIC"), ("as_of_date", "DATE")]),
-        ("core_bank", "facility_limits", "liquidity", &[("facility_id", "STRING"), ("customer_id", "STRING"), ("limit_nok", "NUMERIC"), ("expiry_date", "DATE")]),
-        ("crm_nordic", "customer_demographics", "customers", &[("customer_id", "STRING"), ("aldersgruppe", "STRING"), ("kommune_code", "STRING"), ("lonnsniva", "STRING"), ("gjeldsgrad", "NUMERIC")]),
-        ("crm_nordic", "household_segments", "customers", &[("household_id", "STRING"), ("customer_id", "STRING"), ("segment_code", "STRING"), ("tier_name", "STRING")]),
-        ("crm_nordic", "income_tiers", "customers", &[("customer_id", "STRING"), ("annual_income_nok", "NUMERIC"), ("verified_year", "INT")]),
-        ("crm_nordic", "advisor_assignments", "customers", &[("assignment_id", "STRING"), ("customer_id", "STRING"), ("advisor_id", "STRING"), ("branch_code", "STRING")]),
-        ("crm_nordic", "kyc_profiles", "customers", &[("customer_id", "STRING"), ("risk_class", "STRING"), ("review_date", "DATE")]),
-        ("crm_nordic", "geo_municipalities", "customers", &[("kommune_code", "STRING"), ("kommune_name", "STRING"), ("fylke_name", "STRING")]),
-        ("bureau_credit", "loan_contracts", "lending", &[("loan_id", "STRING"), ("customer_id", "STRING"), ("product_code", "STRING"), ("principal_nok", "NUMERIC")]),
-        ("bureau_credit", "collateral_valuations", "lending", &[("collateral_id", "STRING"), ("loan_id", "STRING"), ("appraised_nok", "NUMERIC"), ("valuation_date", "DATE")]),
-        ("bureau_credit", "repayment_schedules", "lending", &[("schedule_id", "STRING"), ("loan_id", "STRING"), ("due_date", "DATE"), ("installment_nok", "NUMERIC")]),
-        ("bureau_credit", "credit_scores", "lending", &[("score_id", "STRING"), ("customer_id", "STRING"), ("pd_score", "NUMERIC"), ("scored_at", "TIMESTAMP")]),
-        ("bureau_credit", "arrears_events", "lending", &[("event_id", "STRING"), ("loan_id", "STRING"), ("days_past_due", "INT"), ("overdue_nok", "NUMERIC")]),
-        ("bureau_credit", "guarantor_links", "lending", &[("loan_id", "STRING"), ("customer_id", "STRING"), ("guarantee_pct", "NUMERIC")]),
-        ("swift_payments", "wire_transfers", "payments", &[("payment_id", "STRING"), ("account_id", "STRING"), ("currency_code", "STRING"), ("amount_nok", "NUMERIC")]),
-        ("swift_payments", "sepa_batches", "payments", &[("batch_id", "STRING"), ("payment_id", "STRING"), ("settled_at", "TIMESTAMP"), ("tx_count", "INT")]),
-        ("swift_payments", "instant_payments", "payments", &[("tx_id", "STRING"), ("account_id", "STRING"), ("amount_nok", "NUMERIC"), ("latency_ms", "INT")]),
-        ("swift_payments", "fx_settlements", "payments", &[("settlement_id", "STRING"), ("currency_code", "STRING"), ("notional_nok", "NUMERIC"), ("trade_date", "DATE")]),
-        ("swift_payments", "correspondent_banks", "payments", &[("bic_code", "STRING"), ("bank_name", "STRING"), ("country_code", "STRING")]),
-        ("swift_payments", "payment_reversals", "payments", &[("reversal_id", "STRING"), ("payment_id", "STRING"), ("reason_code", "STRING"), ("reversed_nok", "NUMERIC")]),
-        ("market_data", "yield_curves", "treasury", &[("curve_id", "STRING"), ("tenor_months", "INT"), ("zero_rate_bps", "NUMERIC"), ("curve_date", "DATE")]),
-        ("market_data", "bond_positions", "treasury", &[("isin", "STRING"), ("desk_id", "STRING"), ("market_val_nok", "NUMERIC"), ("hqla_level", "STRING")]),
-        ("market_data", "repo_trades", "treasury", &[("trade_id", "STRING"), ("isin", "STRING"), ("counterparty_id", "STRING"), ("cash_nok", "NUMERIC")]),
-        ("market_data", "swap_contracts", "treasury", &[("swap_id", "STRING"), ("curve_id", "STRING"), ("mtm_nok", "NUMERIC"), ("maturity_date", "DATE")]),
-        ("market_data", "liquidity_buffers", "treasury", &[("buffer_id", "STRING"), ("isin", "STRING"), ("hqla_buffer_nok", "NUMERIC"), ("as_of_date", "DATE")]),
-        ("market_data", "central_bank_ops", "treasury", &[("op_id", "STRING"), ("facility_type", "STRING"), ("allotted_nok", "NUMERIC"), ("op_date", "DATE")]),
-        ("card_network", "card_authorizations", "regulatory", &[("auth_id", "STRING"), ("customer_id", "STRING"), ("merchant_cat", "STRING"), ("amount_nok", "NUMERIC")]),
-        ("card_network", "chargeback_claims", "regulatory", &[("claim_id", "STRING"), ("auth_id", "STRING"), ("disputed_nok", "NUMERIC"), ("status", "STRING")]),
-        ("card_network", "aml_alerts", "regulatory", &[("alert_id", "STRING"), ("customer_id", "STRING"), ("severity", "STRING"), ("triggered_at", "TIMESTAMP")]),
-        ("card_network", "sanctions_hits", "regulatory", &[("hit_id", "STRING"), ("alert_id", "STRING"), ("list_name", "STRING"), ("match_score", "NUMERIC")]),
-        ("card_network", "fraud_signals", "regulatory", &[("signal_id", "STRING"), ("auth_id", "STRING"), ("risk_score", "NUMERIC"), ("blocked_flag", "BOOLEAN")]),
-        ("card_network", "basel_exposures", "regulatory", &[("exposure_id", "STRING"), ("loan_id", "STRING"), ("asset_class", "STRING"), ("ead_nok", "NUMERIC")]),
+        (
+            "core_bank",
+            "account_balances",
+            "liquidity",
+            &[
+                ("account_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("year_month", "STRING"),
+                ("balance_nok", "NUMERIC"),
+                ("currency_code", "STRING"),
+            ],
+        ),
+        (
+            "core_bank",
+            "deposit_accounts",
+            "liquidity",
+            &[
+                ("account_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("product_code", "STRING"),
+                ("opened_date", "DATE"),
+            ],
+        ),
+        (
+            "core_bank",
+            "gl_ledger_entries",
+            "liquidity",
+            &[
+                ("entry_id", "STRING"),
+                ("account_id", "STRING"),
+                ("year_month", "STRING"),
+                ("posted_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "core_bank",
+            "intraday_cashflows",
+            "liquidity",
+            &[
+                ("flow_id", "STRING"),
+                ("account_id", "STRING"),
+                ("value_ts", "TIMESTAMP"),
+                ("inflow_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "core_bank",
+            "nostro_positions",
+            "liquidity",
+            &[
+                ("nostro_id", "STRING"),
+                ("currency_code", "STRING"),
+                ("closing_nok", "NUMERIC"),
+                ("as_of_date", "DATE"),
+            ],
+        ),
+        (
+            "core_bank",
+            "facility_limits",
+            "liquidity",
+            &[
+                ("facility_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("limit_nok", "NUMERIC"),
+                ("expiry_date", "DATE"),
+            ],
+        ),
+        (
+            "crm_nordic",
+            "customer_demographics",
+            "customers",
+            &[
+                ("customer_id", "STRING"),
+                ("aldersgruppe", "STRING"),
+                ("kommune_code", "STRING"),
+                ("lonnsniva", "STRING"),
+                ("gjeldsgrad", "NUMERIC"),
+            ],
+        ),
+        (
+            "crm_nordic",
+            "household_segments",
+            "customers",
+            &[
+                ("household_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("segment_code", "STRING"),
+                ("tier_name", "STRING"),
+            ],
+        ),
+        (
+            "crm_nordic",
+            "income_tiers",
+            "customers",
+            &[
+                ("customer_id", "STRING"),
+                ("annual_income_nok", "NUMERIC"),
+                ("verified_year", "INT"),
+            ],
+        ),
+        (
+            "crm_nordic",
+            "advisor_assignments",
+            "customers",
+            &[
+                ("assignment_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("advisor_id", "STRING"),
+                ("branch_code", "STRING"),
+            ],
+        ),
+        (
+            "crm_nordic",
+            "kyc_profiles",
+            "customers",
+            &[
+                ("customer_id", "STRING"),
+                ("risk_class", "STRING"),
+                ("review_date", "DATE"),
+            ],
+        ),
+        (
+            "crm_nordic",
+            "geo_municipalities",
+            "customers",
+            &[
+                ("kommune_code", "STRING"),
+                ("kommune_name", "STRING"),
+                ("fylke_name", "STRING"),
+            ],
+        ),
+        (
+            "bureau_credit",
+            "loan_contracts",
+            "lending",
+            &[
+                ("loan_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("product_code", "STRING"),
+                ("principal_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "bureau_credit",
+            "collateral_valuations",
+            "lending",
+            &[
+                ("collateral_id", "STRING"),
+                ("loan_id", "STRING"),
+                ("appraised_nok", "NUMERIC"),
+                ("valuation_date", "DATE"),
+            ],
+        ),
+        (
+            "bureau_credit",
+            "repayment_schedules",
+            "lending",
+            &[
+                ("schedule_id", "STRING"),
+                ("loan_id", "STRING"),
+                ("due_date", "DATE"),
+                ("installment_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "bureau_credit",
+            "credit_scores",
+            "lending",
+            &[
+                ("score_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("pd_score", "NUMERIC"),
+                ("scored_at", "TIMESTAMP"),
+            ],
+        ),
+        (
+            "bureau_credit",
+            "arrears_events",
+            "lending",
+            &[
+                ("event_id", "STRING"),
+                ("loan_id", "STRING"),
+                ("days_past_due", "INT"),
+                ("overdue_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "bureau_credit",
+            "guarantor_links",
+            "lending",
+            &[
+                ("loan_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("guarantee_pct", "NUMERIC"),
+            ],
+        ),
+        (
+            "swift_payments",
+            "wire_transfers",
+            "payments",
+            &[
+                ("payment_id", "STRING"),
+                ("account_id", "STRING"),
+                ("currency_code", "STRING"),
+                ("amount_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "swift_payments",
+            "sepa_batches",
+            "payments",
+            &[
+                ("batch_id", "STRING"),
+                ("payment_id", "STRING"),
+                ("settled_at", "TIMESTAMP"),
+                ("tx_count", "INT"),
+            ],
+        ),
+        (
+            "swift_payments",
+            "instant_payments",
+            "payments",
+            &[
+                ("tx_id", "STRING"),
+                ("account_id", "STRING"),
+                ("amount_nok", "NUMERIC"),
+                ("latency_ms", "INT"),
+            ],
+        ),
+        (
+            "swift_payments",
+            "fx_settlements",
+            "payments",
+            &[
+                ("settlement_id", "STRING"),
+                ("currency_code", "STRING"),
+                ("notional_nok", "NUMERIC"),
+                ("trade_date", "DATE"),
+            ],
+        ),
+        (
+            "swift_payments",
+            "correspondent_banks",
+            "payments",
+            &[
+                ("bic_code", "STRING"),
+                ("bank_name", "STRING"),
+                ("country_code", "STRING"),
+            ],
+        ),
+        (
+            "swift_payments",
+            "payment_reversals",
+            "payments",
+            &[
+                ("reversal_id", "STRING"),
+                ("payment_id", "STRING"),
+                ("reason_code", "STRING"),
+                ("reversed_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "market_data",
+            "yield_curves",
+            "treasury",
+            &[
+                ("curve_id", "STRING"),
+                ("tenor_months", "INT"),
+                ("zero_rate_bps", "NUMERIC"),
+                ("curve_date", "DATE"),
+            ],
+        ),
+        (
+            "market_data",
+            "bond_positions",
+            "treasury",
+            &[
+                ("isin", "STRING"),
+                ("desk_id", "STRING"),
+                ("market_val_nok", "NUMERIC"),
+                ("hqla_level", "STRING"),
+            ],
+        ),
+        (
+            "market_data",
+            "repo_trades",
+            "treasury",
+            &[
+                ("trade_id", "STRING"),
+                ("isin", "STRING"),
+                ("counterparty_id", "STRING"),
+                ("cash_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "market_data",
+            "swap_contracts",
+            "treasury",
+            &[
+                ("swap_id", "STRING"),
+                ("curve_id", "STRING"),
+                ("mtm_nok", "NUMERIC"),
+                ("maturity_date", "DATE"),
+            ],
+        ),
+        (
+            "market_data",
+            "liquidity_buffers",
+            "treasury",
+            &[
+                ("buffer_id", "STRING"),
+                ("isin", "STRING"),
+                ("hqla_buffer_nok", "NUMERIC"),
+                ("as_of_date", "DATE"),
+            ],
+        ),
+        (
+            "market_data",
+            "central_bank_ops",
+            "treasury",
+            &[
+                ("op_id", "STRING"),
+                ("facility_type", "STRING"),
+                ("allotted_nok", "NUMERIC"),
+                ("op_date", "DATE"),
+            ],
+        ),
+        (
+            "card_network",
+            "card_authorizations",
+            "regulatory",
+            &[
+                ("auth_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("merchant_cat", "STRING"),
+                ("amount_nok", "NUMERIC"),
+            ],
+        ),
+        (
+            "card_network",
+            "chargeback_claims",
+            "regulatory",
+            &[
+                ("claim_id", "STRING"),
+                ("auth_id", "STRING"),
+                ("disputed_nok", "NUMERIC"),
+                ("status", "STRING"),
+            ],
+        ),
+        (
+            "card_network",
+            "aml_alerts",
+            "regulatory",
+            &[
+                ("alert_id", "STRING"),
+                ("customer_id", "STRING"),
+                ("severity", "STRING"),
+                ("triggered_at", "TIMESTAMP"),
+            ],
+        ),
+        (
+            "card_network",
+            "sanctions_hits",
+            "regulatory",
+            &[
+                ("hit_id", "STRING"),
+                ("alert_id", "STRING"),
+                ("list_name", "STRING"),
+                ("match_score", "NUMERIC"),
+            ],
+        ),
+        (
+            "card_network",
+            "fraud_signals",
+            "regulatory",
+            &[
+                ("signal_id", "STRING"),
+                ("auth_id", "STRING"),
+                ("risk_score", "NUMERIC"),
+                ("blocked_flag", "BOOLEAN"),
+            ],
+        ),
+        (
+            "card_network",
+            "basel_exposures",
+            "regulatory",
+            &[
+                ("exposure_id", "STRING"),
+                ("loan_id", "STRING"),
+                ("asset_class", "STRING"),
+                ("ead_nok", "NUMERIC"),
+            ],
+        ),
     ];
 
     for (sys, tbl, domain, cols) in source_specs {
@@ -431,11 +795,7 @@ fn build_nordic_bank_dbt_manifest() -> String {
             }),
         );
         let stg_name = format!("stg_{tbl}");
-        let proj = cols
-            .iter()
-            .map(|(c, _)| *c)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let proj = cols.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ");
         let raw_code = format!("SELECT {proj}\nFROM {{{{ source('{sys}', '{tbl}') }}}}");
         let (muid, mval) = manifest_model(ManifestModelSpec {
             name: &stg_name,
@@ -452,10 +812,43 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     // 4 Seeds
     let seed_specs: &[(&str, &str, &[ColSpec<'_>])] = &[
-        ("seed_fylke_kommune", "liquidity", &[("kommune_code", "STRING"), ("kommune", "STRING"), ("fylke", "STRING"), ("region", "STRING")]),
-        ("seed_product_mapping", "lending", &[("product_code", "STRING"), ("product_group", "STRING"), ("risk_bucket", "STRING")]),
-        ("seed_fx_rates", "payments", &[("currency_code", "STRING"), ("rate_to_nok", "NUMERIC"), ("effective_date", "DATE")]),
-        ("seed_risk_weights", "regulatory", &[("asset_class", "STRING"), ("risk_weight_pct", "NUMERIC"), ("basel_tier", "STRING")]),
+        (
+            "seed_fylke_kommune",
+            "liquidity",
+            &[
+                ("kommune_code", "STRING"),
+                ("kommune", "STRING"),
+                ("fylke", "STRING"),
+                ("region", "STRING"),
+            ],
+        ),
+        (
+            "seed_product_mapping",
+            "lending",
+            &[
+                ("product_code", "STRING"),
+                ("product_group", "STRING"),
+                ("risk_bucket", "STRING"),
+            ],
+        ),
+        (
+            "seed_fx_rates",
+            "payments",
+            &[
+                ("currency_code", "STRING"),
+                ("rate_to_nok", "NUMERIC"),
+                ("effective_date", "DATE"),
+            ],
+        ),
+        (
+            "seed_risk_weights",
+            "regulatory",
+            &[
+                ("asset_class", "STRING"),
+                ("risk_weight_pct", "NUMERIC"),
+                ("basel_tier", "STRING"),
+            ],
+        ),
     ];
     for (sname, domain, cols) in seed_specs {
         let uid = format!("seed.nordic_bank.{sname}");
@@ -910,9 +1303,30 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     // 3 Semantic Models
     let sm_specs: &[(&str, &str, &str, &str, &str, &str)] = &[
-        ("sm_liquidity_metrics", "liquidity", "model.nordic_bank.fct_liquidity_daily", "customer_id", "fylke", "total_balance_nok"),
-        ("sm_credit_portfolio", "lending", "model.nordic_bank.fct_loan_portfolio", "loan_id", "product_code", "principal_nok"),
-        ("sm_payment_volume", "payments", "model.nordic_bank.fct_payment_settlement", "payment_id", "currency_code", "amount_nok"),
+        (
+            "sm_liquidity_metrics",
+            "liquidity",
+            "model.nordic_bank.fct_liquidity_daily",
+            "customer_id",
+            "fylke",
+            "total_balance_nok",
+        ),
+        (
+            "sm_credit_portfolio",
+            "lending",
+            "model.nordic_bank.fct_loan_portfolio",
+            "loan_id",
+            "product_code",
+            "principal_nok",
+        ),
+        (
+            "sm_payment_volume",
+            "payments",
+            "model.nordic_bank.fct_payment_settlement",
+            "payment_id",
+            "currency_code",
+            "amount_nok",
+        ),
     ];
     for (name, domain, dep, ent, dim, meas) in sm_specs {
         let uid = format!("semantic_model.nordic_bank.{name}");
@@ -935,10 +1349,33 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     // 4 Metrics
     let met_specs: &[(&str, &str, &str, &[&str])] = &[
-        ("metric_lcr_coverage_ratio", "liquidity", "Liquidity Coverage Ratio (LCR %)", &["semantic_model.nordic_bank.sm_liquidity_metrics"]),
-        ("metric_net_interest_margin", "treasury", "Net Interest Margin (NIM bps)", &["semantic_model.nordic_bank.sm_liquidity_metrics", "semantic_model.nordic_bank.sm_credit_portfolio"]),
-        ("metric_default_rate_90d", "lending", "90+ Days Past Due Default Rate", &["semantic_model.nordic_bank.sm_credit_portfolio"]),
-        ("metric_instant_payment_share", "payments", "Real-Time Instant Payment Share", &["semantic_model.nordic_bank.sm_payment_volume"]),
+        (
+            "metric_lcr_coverage_ratio",
+            "liquidity",
+            "Liquidity Coverage Ratio (LCR %)",
+            &["semantic_model.nordic_bank.sm_liquidity_metrics"],
+        ),
+        (
+            "metric_net_interest_margin",
+            "treasury",
+            "Net Interest Margin (NIM bps)",
+            &[
+                "semantic_model.nordic_bank.sm_liquidity_metrics",
+                "semantic_model.nordic_bank.sm_credit_portfolio",
+            ],
+        ),
+        (
+            "metric_default_rate_90d",
+            "lending",
+            "90+ Days Past Due Default Rate",
+            &["semantic_model.nordic_bank.sm_credit_portfolio"],
+        ),
+        (
+            "metric_instant_payment_share",
+            "payments",
+            "Real-Time Instant Payment Share",
+            &["semantic_model.nordic_bank.sm_payment_volume"],
+        ),
     ];
     for (name, domain, desc, deps) in met_specs {
         let uid = format!("metric.nordic_bank.{name}");
@@ -960,10 +1397,46 @@ fn build_nordic_bank_dbt_manifest() -> String {
 
     // 4 Exposures
     let exp_specs: &[(&str, &str, &str, &str, &[&str])] = &[
-        ("powerbi_liquidity_board", "liquidity", "dashboard", "Executive Liquidity & Segment Steering Dashboard", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.mart_liquidity_executive"]),
-        ("finanstilsynet_lcr_report", "regulatory", "application", "Automated Finanstilsynet LCR Regulatory Submission", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.rpt_finanstilsynet_lcr"]),
-        ("credit_pd_scoring_ml", "lending", "ml", "IFRS-9 PD / LGD Credit Risk Scoring Pipeline", &["metric.nordic_bank.metric_default_rate_90d", "model.nordic_bank.mart_credit_risk_board"]),
-        ("treasury_alm_portal", "treasury", "dashboard", "Treasury Balance Sheet ALM & Hedging Portal", &["metric.nordic_bank.metric_net_interest_margin", "model.nordic_bank.mart_treasury_alm"]),
+        (
+            "powerbi_liquidity_board",
+            "liquidity",
+            "dashboard",
+            "Executive Liquidity & Segment Steering Dashboard",
+            &[
+                "metric.nordic_bank.metric_lcr_coverage_ratio",
+                "model.nordic_bank.mart_liquidity_executive",
+            ],
+        ),
+        (
+            "finanstilsynet_lcr_report",
+            "regulatory",
+            "application",
+            "Automated Finanstilsynet LCR Regulatory Submission",
+            &[
+                "metric.nordic_bank.metric_lcr_coverage_ratio",
+                "model.nordic_bank.rpt_finanstilsynet_lcr",
+            ],
+        ),
+        (
+            "credit_pd_scoring_ml",
+            "lending",
+            "ml",
+            "IFRS-9 PD / LGD Credit Risk Scoring Pipeline",
+            &[
+                "metric.nordic_bank.metric_default_rate_90d",
+                "model.nordic_bank.mart_credit_risk_board",
+            ],
+        ),
+        (
+            "treasury_alm_portal",
+            "treasury",
+            "dashboard",
+            "Treasury Balance Sheet ALM & Hedging Portal",
+            &[
+                "metric.nordic_bank.metric_net_interest_margin",
+                "model.nordic_bank.mart_treasury_alm",
+            ],
+        ),
     ];
     for (name, domain, etype, desc, deps) in exp_specs {
         let uid = format!("exposure.nordic_bank.{name}");
@@ -1207,4 +1680,3 @@ SELECT c.utm_source, c.ad_spend_usd, f.attributed_revenue_usd, f.attributed_reve
 FROM analytics_mart.dim_campaigns c
 JOIN analytics_mart.fct_funnel_conversion f ON c.campaign_id = f.campaign_id;
 "#;
-

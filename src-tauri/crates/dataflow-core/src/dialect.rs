@@ -20,7 +20,9 @@ pub fn is_dbt_manifest(content: &str) -> bool {
         }
     }
     obj.contains_key("nodes")
-        && (obj.contains_key("sources") || obj.contains_key("parent_map") || obj.contains_key("child_map"))
+        && (obj.contains_key("sources")
+            || obj.contains_key("parent_map")
+            || obj.contains_key("child_map"))
 }
 
 pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
@@ -42,7 +44,9 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
     if let Some(p) = path {
         #[cfg(feature = "fs")]
         if p.is_dir() {
-            if p.join("dbt_project.yml").is_file() || p.join("target").join("manifest.json").is_file() {
+            if p.join("dbt_project.yml").is_file()
+                || p.join("target").join("manifest.json").is_file()
+            {
                 return Dialect::Dbt;
             }
             for entry in walkdir::WalkDir::new(p).max_depth(4).into_iter().flatten() {
@@ -57,7 +61,11 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
             return Dialect::Postgres;
         }
 
-        if let Some(ext) = p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase()) {
+        if let Some(ext) = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_lowercase())
+        {
             match ext.as_str() {
                 "vql" => return Dialect::Denodo,
                 "psql" | "pgdump" => return Dialect::Postgres,
@@ -99,7 +107,8 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
         return Dialect::Dbt;
     }
 
-    let dbt_re = DBT_JINJA.get_or_init(|| Regex::new(r"(?i)\{\{\s*(?:ref|source|config)\s*\(").unwrap());
+    let dbt_re =
+        DBT_JINJA.get_or_init(|| Regex::new(r"(?i)\{\{\s*(?:ref|source|config)\s*\(").unwrap());
     if dbt_re.is_match(head) {
         return Dialect::Dbt;
     }
@@ -119,7 +128,10 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
     }
 
     let spark_re = SPARK_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:USING\s+(?:DELTA|ICEBERG|PARQUET|HUDI)|STORED\s+AS\s+(?:PARQUET|ORC))\b").unwrap()
+        Regex::new(
+            r"(?i)\b(?:USING\s+(?:DELTA|ICEBERG|PARQUET|HUDI)|STORED\s+AS\s+(?:PARQUET|ORC))\b",
+        )
+        .unwrap()
     });
     if spark_re.is_match(head) {
         return Dialect::Spark;
@@ -133,14 +145,18 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
     }
 
     let red_re = RED_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:DISTKEY|SORTKEY|ENCODE\s+AUTO|DISTSTYLE\s+(?:KEY|ALL|EVEN|AUTO))\b").unwrap()
+        Regex::new(r"(?i)\b(?:DISTKEY|SORTKEY|ENCODE\s+AUTO|DISTSTYLE\s+(?:KEY|ALL|EVEN|AUTO))\b")
+            .unwrap()
     });
     if red_re.is_match(head) {
         return Dialect::Redshift;
     }
 
     let snow_re = SNOW_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:DYNAMIC\s+TABLE|SECURE\s+VIEW|TIMESTAMP_NTZ|CLUSTER\s+BY|WAREHOUSE\s*=)\b").unwrap()
+        Regex::new(
+            r"(?i)\b(?:DYNAMIC\s+TABLE|SECURE\s+VIEW|TIMESTAMP_NTZ|CLUSTER\s+BY|WAREHOUSE\s*=)\b",
+        )
+        .unwrap()
     });
     if snow_re.is_match(head) {
         return Dialect::Snowflake;
@@ -168,22 +184,23 @@ pub fn detect_dialect(path: Option<&Path>, content: Option<&str>) -> Dialect {
     }
 
     let mysql_re = MYSQL_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:-- MySQL dump|-- MariaDB dump|\bENGINE\s*=|\bAUTO_INCREMENT\b)").unwrap()
+        Regex::new(r"(?i)(?:-- MySQL dump|-- MariaDB dump|\bENGINE\s*=|\bAUTO_INCREMENT\b)")
+            .unwrap()
     });
     if mysql_re.is_match(head) {
         return Dialect::Mysql;
     }
 
     let duck_re = DUCK_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:READ_PARQUET|READ_CSV_AUTO|CREATE\s+(?:OR\s+REPLACE\s+)?MACRO)\b").unwrap()
+        Regex::new(r"(?i)\b(?:READ_PARQUET|READ_CSV_AUTO|CREATE\s+(?:OR\s+REPLACE\s+)?MACRO)\b")
+            .unwrap()
     });
     if duck_re.is_match(head) {
         return Dialect::Duckdb;
     }
 
-    let sqlite_re = SQLITE_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:AUTOINCREMENT|PRAGMA\s+)\b").unwrap()
-    });
+    let sqlite_re =
+        SQLITE_RE.get_or_init(|| Regex::new(r"(?i)\b(?:AUTOINCREMENT|PRAGMA\s+)\b").unwrap());
     if sqlite_re.is_match(head) {
         return Dialect::Sqlite;
     }
