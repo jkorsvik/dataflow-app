@@ -12,14 +12,6 @@ use std::sync::OnceLock;
 #[cfg(feature = "fs")]
 use std::path::Path;
 
-#[cfg(feature = "fs")]
-fn yaml_str(val: &serde_yaml::Value, key: &str) -> String {
-    val.get(key)
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
-}
-
 fn json_str(val: &Value, key: &str) -> String {
     val.get(key)
         .and_then(|v| v.as_str())
@@ -1011,8 +1003,8 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
     let proj_yml = dir.join("dbt_project.yml");
     if proj_yml.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&proj_yml) {
-            if let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) {
-                let n = yaml_str(&doc, "name");
+            if let Ok(doc) = serde_saphyr::from_str::<Value>(&raw) {
+                let n = json_str(&doc, "name");
                 if !n.is_empty() {
                     project_name = n;
                 }
@@ -1032,8 +1024,7 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
         }
         let p = entry.path();
         let rel = p.strip_prefix(dir).unwrap_or(p);
-        let rel_str = rel.to_string_lossy();
-        if rel_str.starts_with("target/") || rel_str.starts_with("dbt_packages/") {
+        if rel.starts_with("target") || rel.starts_with("dbt_packages") {
             continue;
         }
         let ext = p
@@ -1043,10 +1034,10 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
             .unwrap_or_default();
         match ext.as_str() {
             "yml" | "yaml" => yml_files.push(p.to_path_buf()),
-            "sql" if rel_str.starts_with("models") || rel_str.starts_with("snapshots") => {
+            "sql" if rel.starts_with("models") || rel.starts_with("snapshots") => {
                 sql_files.push(p.to_path_buf())
             }
-            "csv" if rel_str.starts_with("seeds") => seed_files.push(p.to_path_buf()),
+            "csv" if rel.starts_with("seeds") => seed_files.push(p.to_path_buf()),
             _ => {}
         }
     }
@@ -1083,20 +1074,20 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
         let Ok(raw) = std::fs::read_to_string(yf) else {
             continue;
         };
-        let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+        let Ok(doc) = serde_saphyr::from_str::<Value>(&raw) else {
             continue;
         };
-        if let Some(sources) = doc.get("sources").and_then(|s| s.as_sequence()) {
+        if let Some(sources) = doc.get("sources").and_then(|s| s.as_array()) {
             for src in sources {
-                let sname = yaml_str(src, "name");
+                let sname = json_str(src, "name");
                 let schema = {
-                    let s = yaml_str(src, "schema");
+                    let s = json_str(src, "schema");
                     if s.is_empty() { sname.clone() } else { s }
                 };
-                let db = yaml_str(src, "database");
-                if let Some(tables) = src.get("tables").and_then(|t| t.as_sequence()) {
+                let db = json_str(src, "database");
+                if let Some(tables) = src.get("tables").and_then(|t| t.as_array()) {
                     for tbl in tables {
-                        let tname = yaml_str(tbl, "name");
+                        let tname = json_str(tbl, "name");
                         if sname.is_empty() || tname.is_empty() {
                             continue;
                         }
@@ -1110,18 +1101,18 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                         nd.database = db.clone();
                         nd.schema = schema.clone();
                         nd.folder = sname.clone();
-                        nd.description = yaml_str(tbl, "description");
+                        nd.description = json_str(tbl, "description");
                         nd.metadata
                             .insert("source_name".into(), Value::String(sname.clone()));
                         nd.metadata
                             .insert("layer".into(), Value::String("source".into()));
-                        if let Some(cols) = tbl.get("columns").and_then(|c| c.as_sequence()) {
+                        if let Some(cols) = tbl.get("columns").and_then(|c| c.as_array()) {
                             nd.columns = cols
                                 .iter()
                                 .map(|c| ColumnInfo {
-                                    name: yaml_str(c, "name"),
-                                    data_type: yaml_str(c, "data_type"),
-                                    description: yaml_str(c, "description"),
+                                    name: json_str(c, "name"),
+                                    data_type: json_str(c, "data_type"),
+                                    description: json_str(c, "description"),
                                     ..Default::default()
                                 })
                                 .filter(|c| !c.name.is_empty())
@@ -1132,22 +1123,22 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 }
             }
         }
-        if let Some(models) = doc.get("models").and_then(|m| m.as_sequence()) {
+        if let Some(models) = doc.get("models").and_then(|m| m.as_array()) {
             for m in models {
-                let mname = yaml_str(m, "name");
+                let mname = json_str(m, "name");
                 if mname.is_empty() {
                     continue;
                 }
                 let uid = format!("model.{project_name}.{mname}");
                 let mut nd = Node::new(uid.clone(), mname, uid.clone(), NodeType::DbtModel);
-                nd.description = yaml_str(m, "description");
-                if let Some(cols) = m.get("columns").and_then(|c| c.as_sequence()) {
+                nd.description = json_str(m, "description");
+                if let Some(cols) = m.get("columns").and_then(|c| c.as_array()) {
                     nd.columns = cols
                         .iter()
                         .map(|c| ColumnInfo {
-                            name: yaml_str(c, "name"),
-                            data_type: yaml_str(c, "data_type"),
-                            description: yaml_str(c, "description"),
+                            name: json_str(c, "name"),
+                            data_type: json_str(c, "data_type"),
+                            description: json_str(c, "description"),
                             ..Default::default()
                         })
                         .filter(|c| !c.name.is_empty())
@@ -1169,9 +1160,9 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                     .or_insert(nd);
             }
         }
-        if let Some(sms) = doc.get("semantic_models").and_then(|s| s.as_sequence()) {
+        if let Some(sms) = doc.get("semantic_models").and_then(|s| s.as_array()) {
             for sm in sms {
-                let smname = yaml_str(sm, "name");
+                let smname = json_str(sm, "name");
                 if smname.is_empty() {
                     continue;
                 }
@@ -1182,10 +1173,10 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                     uid.clone(),
                     NodeType::DbtSemanticModel,
                 );
-                nd.description = yaml_str(sm, "description");
+                nd.description = json_str(sm, "description");
                 nd.metadata
                     .insert("layer".into(), Value::String("semantic".into()));
-                let model_ref = yaml_str(sm, "model");
+                let model_ref = json_str(sm, "model");
                 if !model_ref.is_empty() {
                     let subst = substitute_jinja_sql(
                         &format!("{{{{ {model_ref} }}}}"),
@@ -1205,32 +1196,32 @@ pub fn parse_dbt_project(dir: &Path) -> Result<DataFlowGraph, String> {
                 extra_nodes.insert(uid, nd);
             }
         }
-        if let Some(metrics) = doc.get("metrics").and_then(|m| m.as_sequence()) {
+        if let Some(metrics) = doc.get("metrics").and_then(|m| m.as_array()) {
             for met in metrics {
-                let mname = yaml_str(met, "name");
+                let mname = json_str(met, "name");
                 if mname.is_empty() {
                     continue;
                 }
                 let uid = format!("metric.{project_name}.{mname}");
                 let mut nd = Node::new(uid.clone(), mname, uid.clone(), NodeType::DbtMetric);
-                nd.description = yaml_str(met, "description");
+                nd.description = json_str(met, "description");
                 nd.metadata
                     .insert("layer".into(), Value::String("metric".into()));
                 extra_nodes.insert(uid, nd);
             }
         }
-        if let Some(exposures) = doc.get("exposures").and_then(|e| e.as_sequence()) {
+        if let Some(exposures) = doc.get("exposures").and_then(|e| e.as_array()) {
             for ex in exposures {
-                let ename = yaml_str(ex, "name");
+                let ename = json_str(ex, "name");
                 if ename.is_empty() {
                     continue;
                 }
                 let uid = format!("exposure.{project_name}.{ename}");
                 let mut nd = Node::new(uid.clone(), ename, uid.clone(), NodeType::DbtExposure);
-                nd.description = yaml_str(ex, "description");
+                nd.description = json_str(ex, "description");
                 nd.metadata
                     .insert("layer".into(), Value::String("exposure".into()));
-                if let Some(deps) = ex.get("depends_on").and_then(|d| d.as_sequence()) {
+                if let Some(deps) = ex.get("depends_on").and_then(|d| d.as_array()) {
                     for d in deps {
                         if let Some(ds) = d.as_str() {
                             let subst = substitute_jinja_sql(

@@ -1,123 +1,214 @@
-import React from "react";
-import { Code2, FileCode2, FolderOpen, GitBranch, Sparkles } from "lucide-react";
-import type { SampleDataset } from "../types/graph";
+import { quantity } from "../lib/format";
+import { version } from "../../package.json";
+import { useState } from "react";
+import {
+  ArrowRight,
+  Box,
+  Boxes,
+  Braces,
+  ChevronRight,
+  Code2,
+  Columns3,
+  Database,
+  FileUp,
+  FolderOpen,
+  GitBranch,
+  History,
+  Layers3,
+  LockKeyhole,
+  Snowflake,
+  Table2,
+  X,
+} from "lucide-react";
+import { Brand, ThemeButton } from "./Primitives";
+import { DIALECT_OPTIONS } from "../types/graph";
+import type { Dialect, SampleDataset } from "../types/graph";
+import type { Workspace } from "../lib/workspaces";
 
-interface WelcomeViewProps {
+const examples = {
+  postgres_ecommerce: { icon: Database, detail: "From order tables to reporting views" },
+  dbt_manifest: { icon: Box, detail: "Models, sources and exposures" },
+  denodo_enterprise: { icon: Layers3, detail: "Four layers of virtual views" },
+  snowflake_medallion: { icon: Snowflake, detail: "Sales data from raw orders to KPIs" },
+  bigquery_clickstream: { icon: Braces, detail: "Sessions and funnel conversions" },
+  dbt_nordic_bank_scale: { icon: Boxes, detail: "Owners, schemas and 180 objects" },
+};
+
+interface Props {
+  saved: Workspace[];
+  recent: Workspace[];
+  onRestore: (workspace: Workspace) => void;
+  onRemove: (id: string) => void;
   samples: SampleDataset[];
   onOpenFile: () => void;
-  onOpenFolder: () => void;
+  onOpenFolder?: () => void;
   onOpenPaste: () => void;
-  onLoadSample: (sample: SampleDataset) => void;
+  onLoadSample: (sample: SampleDataset, column?: string) => void;
+  isDark: boolean;
+  onToggleTheme: () => void;
+  dialect: Dialect;
+  onDialectChange: (dialect: Dialect) => void;
 }
 
-export const WelcomeView: React.FC<WelcomeViewProps> = ({
-  samples,
-  onOpenFile,
-  onOpenFolder,
-  onOpenPaste,
-  onLoadSample,
-}) => {
+// A small, interactive excerpt from the bundled Snowflake sample.
+const mappings = [
+  ["order_ts", "order_day", "Expression"],
+  ["region", "region", "Pass-through"],
+  ["amount_usd", "gmv_usd", "Aggregation"],
+  ["order_id", "orders_count", "Aggregation"],
+];
+
+function SampleTrace({ open }: { open: (column: string) => void }) {
+  const [selected, setSelected] = useState(2);
   return (
-    <div className="flex-1 h-full overflow-y-auto flex flex-col items-center py-6 px-6 bg-[var(--df-bg)]">
-      <div className="my-auto w-full max-w-4xl space-y-6">
-        <div className="text-center space-y-3">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-[var(--df-accent)] text-white shadow-sm">
-            <GitBranch className="w-6 h-6" />
-          </div>
-          <h1 className="text-2xl font-bold tracking-tight text-[var(--df-text)]">
-            Explore SQL, dbt &amp; VQL Data Lineage
-          </h1>
-          <p className="text-sm text-[var(--df-text-muted)] max-w-xl mx-auto">
-            Explore table and column-level lineage across 15 SQL dialects, 4-layer Denodo VQL architectures, and dbt projects or manifests—powered by a native Rust &amp; WebAssembly AST engine.
-          </p>
-        </div>
-
-        {/* Primary Action Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <button
-            type="button"
-            onClick={onOpenFile}
-            className="text-left p-4 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:border-[var(--df-accent)] transition-colors space-y-2"
-          >
-            <FileCode2 className="w-5 h-5 text-[var(--df-accent)]" />
-            <div className="font-semibold text-sm text-[var(--df-text)]">Open File</div>
-            <p className="text-xs text-[var(--df-text-subtle)]">
-              .sql, .vql, .psql, .ddl, or dbt manifest.json
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenFolder}
-            className="text-left p-4 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:border-[var(--df-accent)] transition-colors space-y-2"
-          >
-            <FolderOpen className="w-5 h-5 text-[var(--df-accent)]" />
-            <div className="font-semibold text-sm text-[var(--df-text)]">Open dbt / SQL Folder</div>
-            <p className="text-xs text-[var(--df-text-subtle)]">
-              Scan dbt_project.yml, models/, seeds/, or SQL folders
-            </p>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenPaste}
-            className="text-left p-4 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:border-[var(--df-accent)] transition-colors space-y-2"
-          >
-            <Code2 className="w-5 h-5 text-[var(--df-accent)]" />
-            <div className="font-semibold text-sm text-[var(--df-text)]">Paste SQL / VQL</div>
-            <p className="text-xs text-[var(--df-text-subtle)]">
-              Analyze queries, DDL, or dbt models directly in memory
-            </p>
-          </button>
-        </div>
-
-        {/* Sample Datasets */}
-        <div className="space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--df-text-subtle)]">
-            <Sparkles className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-            <span>Try an Interactive Sample</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {samples.map((s) => {
-              const isScale = s.id === "dbt_nordic_bank_scale";
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => onLoadSample(s)}
-                  className={`text-left p-4 rounded-xl border transition-colors flex flex-col justify-between gap-2 ${
-                    isScale
-                      ? "border-[var(--df-accent)]/50 bg-[var(--df-accent-soft)]/35 hover:border-[var(--df-accent)]"
-                      : "border-[var(--df-border)] bg-[var(--df-surface)] hover:border-[var(--df-accent)] hover:bg-[var(--df-surface-2)]"
-                  }`}
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-semibold text-[var(--df-text)]">{s.name}</span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isScale && (
-                          <span className="text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded bg-[var(--df-accent)]/15 text-[var(--df-accent)]">
-                            180+ Scale
-                          </span>
-                        )}
-                        <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-[var(--df-surface-2)] text-[var(--df-text-muted)]">
-                          {s.dialect}
-                        </span>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-[var(--df-text-subtle)] leading-relaxed">
-                      {s.description}
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-medium text-[var(--df-accent)]">
-                    Load sample →
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+    <section className="example-trace" aria-label="Interactive Snowflake example">
+      <div className="example-head">
+        <GitBranch /> Column lineage <span>Snowflake sample</span>
       </div>
-    </div>
+      <div className="example-graph">
+        {[0, 1].map((side) => (
+          <div key={side} className="example-node">
+            <b>
+              {side ? <Layers3 /> : <Table2 />}
+              {side ? "mv_daily_gmv" : "fct_orders"}
+            </b>
+            {mappings.map((mapping, i) => (
+              <button type="button" key={i} aria-pressed={selected === i} onClick={() => setSelected(i)}>
+                <Columns3 />
+                {mapping[side]}
+                {!side && <span aria-hidden="true" className="demo-edge" />}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="example-foot">
+        <span>{mappings[selected][2]}</span>
+        <button className="text-action" onClick={() => open(mappings[selected][1])}>
+          Trace {mappings[selected][1]} <ArrowRight />
+        </button>
+      </div>
+    </section>
   );
-};
+}
+
+export function WelcomeView(p: Props) {
+  const snowflake = p.samples.find((s) => s.id === "snowflake_medallion");
+  const samples = [...p.samples].sort(
+    (a, b) => Object.keys(examples).indexOf(a.id) - Object.keys(examples).indexOf(b.id),
+  );
+  return (
+    <>
+      <header className="topbar home-head">
+        <Brand version={version} />
+        <span title="Parsing and analysis happen on this device.">
+          <LockKeyhole /> Local processing
+        </span>
+        <ThemeButton {...p} />
+      </header>
+      <main className="home">
+        <div className="home-inner">
+          <section className="home-hero">
+            <div className="hero-copy">
+              <h1>
+                Explore your
+                <br />
+                data lineage
+              </h1>
+              <p>
+                Trace a column to its source and see what a change could affect. Start with SQL, dbt or
+                Denodo VQL.
+              </p>
+              <div className="home-actions">
+                <button className="btn primary" onClick={p.onOpenFile}>
+                  <FileUp /> Open file
+                </button>
+                <button className="btn" onClick={p.onOpenPaste}>
+                  <Code2 /> Paste SQL
+                </button>
+                {p.onOpenFolder && (
+                  <button className="btn" onClick={p.onOpenFolder}>
+                    <FolderOpen /> Folder
+                  </button>
+                )}
+              </div>
+              <div className="dialect-picker">
+                <span>or drop a file here</span>
+                <select
+                  value={p.dialect}
+                  onChange={(e) => p.onDialectChange(e.target.value as Dialect)}
+                  aria-label="Source dialect"
+                  title="Choose a dialect when opening a file"
+                >
+                  {DIALECT_OPTIONS.map(({ value, label }) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {snowflake ? (
+              <SampleTrace open={(column) => p.onLoadSample(snowflake, column)} />
+            ) : (
+              <div className="example-trace" aria-label="Loading samples" />
+            )}
+          </section>
+          {[p.saved, p.recent].map(
+            (items, index) =>
+              !!items.length && (
+                <section className="home-section" key={index}>
+                  <h2>{index ? "Recent this session" : "Saved workspaces"}</h2>
+                  <div className="example-grid workspace-grid">
+                    {items.map((w) => (
+                      <div className="saved-row" key={w.id}>
+                        <button type="button" onClick={() => p.onRestore(w)}>
+                          <span className="sample-icon">{index ? <History /> : <GitBranch />}</span>
+                          <span>
+                            <b>{w.label}</b>
+                            <small>
+                              {quantity(w.graph.nodes.length, "object")} · {w.graph.dialect}
+                              {w.savedAt && " · " + new Date(w.savedAt).toLocaleString()}
+                            </small>
+                          </span>
+                        </button>
+                        <button
+                          className="btn icon ghost"
+                          title={"Remove " + w.label}
+                          aria-label={"Remove " + w.label}
+                          onClick={() => p.onRemove(w.id)}
+                        >
+                          <X />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ),
+          )}
+          <section className="home-section">
+            <h2>Explore a sample</h2>
+            <div className="example-grid">
+              {samples.map((sample) => {
+                const data = examples[sample.id as keyof typeof examples];
+                const Icon = data?.icon ?? Database;
+                return (
+                  <button key={sample.id} type="button" onClick={() => p.onLoadSample(sample)}>
+                    <span className="sample-icon" data-sample={sample.id}>
+                      <Icon />
+                    </span>
+                    <span>
+                      <b>{sample.name}</b>
+                      <small>{data?.detail || sample.description}</small>
+                    </span>
+                    <ChevronRight />
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      </main>
+    </>
+  );
+}

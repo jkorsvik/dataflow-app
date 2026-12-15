@@ -9,6 +9,8 @@ node_modules
 dist
 dist-ssr
 dist-viewer
+dist-portable
+dist-icons
 *.local
 
 # Rust / Tauri / WASM
@@ -21,3 +23,6 @@ public/dataflow_wasm.wasm
 .idea
 .DS_Store
 *.sw?
+
+# Browser regression script
+__pycache__/

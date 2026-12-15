@@ -1,11 +1,10 @@
+import { quantity } from "../lib/format";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownUp,
   ArrowRightLeft,
   Columns3,
   Crosshair,
-  Download,
-  Image as ImageIcon,
   Layers,
   Map as MapIcon,
   Maximize2,
@@ -72,19 +71,15 @@ interface LineageCanvasProps {
   onDrillIntoCluster?: (groupName: string) => void;
   onCollapseAllClusters?: () => void;
   onExpandAllClusters?: () => void;
-  onGroupByChange?: (mode: GroupByMode) => void;
-  onFolderDepthChange?: (depth: FolderDepth) => void;
   onToggleSemanticZoom?: () => void;
   onFocusDepthChange?: (next: FocusDepth) => void;
   onClearFocus?: () => void;
   onExpandFrontier?: (nodeId: string, side: "up" | "down") => void;
   onTraceColumn: (nodeId: string, columnName: string) => void;
-  onClearTrace: () => void;
   onDirectionChange: (dir: LayoutDirection) => void;
-  onToggleGroupBySchema: () => void;
+  temporary: boolean;
+  onReset: () => void;
   onToggleAutoExpandColumns: () => void;
-  onExportSvg: (layout: LayoutResult, state: CanvasVisualState) => void;
-  onExportPng: (layout: LayoutResult, state: CanvasVisualState) => void;
   onLayoutSnapshot?: (layout: LayoutResult, state: CanvasVisualState) => void;
 }
 
@@ -97,11 +92,7 @@ const DEPTH_OPTIONS: { label: string; value: number | null }[] = [
   { label: "All", value: null },
 ];
 
-function collectDirectedReachable(
-  edges: LayoutEdge[],
-  startId: string,
-  dir: "up" | "down",
-): Set<string> {
+function collectDirectedReachable(edges: LayoutEdge[], startId: string, dir: "up" | "down"): Set<string> {
   const adj = new Map<string, string[]>();
   for (const le of edges) {
     const from = dir === "down" ? le.edge.source : le.edge.target;
@@ -164,19 +155,15 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   onDrillIntoCluster,
   onCollapseAllClusters,
   onExpandAllClusters,
-  onGroupByChange,
-  onFolderDepthChange,
   onToggleSemanticZoom,
   onFocusDepthChange,
   onClearFocus,
   onExpandFrontier,
   onTraceColumn,
-  onClearTrace,
   onDirectionChange,
-  onToggleGroupBySchema,
+  temporary,
+  onReset,
   onToggleAutoExpandColumns,
-  onExportSvg,
-  onExportPng,
   onLayoutSnapshot,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -185,12 +172,14 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
 
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 800, h: 600 });
   const [viewport, setViewport] = useState<Viewport>({ x: 40, y: 40, scale: 1 });
-  const [showMinimap, setShowMinimap] = useState(true);
+  const [showMinimap, setShowMinimap] = useState(() => nodes.length > 60);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [hoveredCol, setHoveredCol] = useState<{ nodeId: string; columnName: string } | null>(null);
   const [hoveredTip, setHoveredTip] = useState<string | null>(null);
   const [cursorMode, setCursorMode] = useState<"default" | "pointer" | "grab" | "grabbing">("default");
 
+  const [keyboardId, setKeyboardId] = useState<string | null>(null);
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
   const dragRef = useRef<{
     active: boolean;
     startX: number;
@@ -202,12 +191,14 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   const animRef = useRef<number | null>(null);
   const clusterClickTimerRef = useRef<number | null>(null);
   const lastCenterSeqRef = useRef<number | null>(null);
-  const semanticPrevScaleRef = useRef<number>(1);
+  const zoomGesture = useRef<{ start: number; x: number; y: number } | null>(null);
+  const groupToCenter = useRef<string | null>(null);
   const viewportRef = useRef<Viewport>(viewport);
   viewportRef.current = viewport;
 
   useEffect(() => {
     return () => {
+      if (animRef.current !== null) cancelAnimationFrame(animRef.current);
       if (clusterClickTimerRef.current !== null) {
         window.clearTimeout(clusterClickTimerRef.current);
       }
@@ -220,6 +211,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
     () =>
       computeLayout(nodes, edges, {
         direction,
+        traceMode: Boolean(columnTrace),
         groupBySchema,
         groupBy: effectiveGroupBy,
         folderDepth,
@@ -230,6 +222,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
     [
       nodes,
       edges,
+      columnTrace,
       direction,
       groupBySchema,
       effectiveGroupBy,
@@ -240,10 +233,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
     ],
   );
 
-  const collapsedInView = useMemo(
-    () => layout.groups.filter((g) => g.collapsed).length,
-    [layout.groups],
-  );
+  const collapsedInView = useMemo(() => layout.groups.filter((g) => g.collapsed).length, [layout.groups]);
 
   // Dynamic minimum zoom so 100% of any large warehouse always fits inside viewport
   const minScale = useMemo(() => {
@@ -268,7 +258,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   const visualState: CanvasVisualState = useMemo(
     () => ({
       selectedId,
-      hoveredId,
+      hoveredId: keyboardId ?? hoveredId,
       hoveredCol,
       droppedIds: droppedSet,
       cycleIds: cycleSet,
@@ -287,6 +277,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
     }),
     [
       selectedId,
+      keyboardId,
       hoveredId,
       hoveredCol,
       droppedSet,
@@ -320,6 +311,11 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
 
   const animateViewportTo = useCallback((target: Viewport, durationMs = 220) => {
     if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      animRef.current = null;
+      setViewport(target);
+      return;
+    }
     const start = { ...viewportRef.current };
     const t0 = performance.now();
     const step = (now: number) => {
@@ -343,19 +339,24 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   const fitView = useCallback(
     (immediate = false) => {
       if (layout.nodes.length === 0 || size.w <= 0 || size.h <= 0) return;
-      const pad = 44;
+      zoomGesture.current = null;
+      const pad = size.w < 500 ? 12 : 24;
+      const toolbarHeight = layout.groups.length || focusLabels?.length ? 52 : 0;
       const fitRatio = Math.min(
         (size.w - pad * 2) / layout.width,
-        (size.h - pad * 2) / layout.height,
+        (size.h - pad * 2 - 48 - toolbarHeight) / layout.height,
       );
       const scale = Math.max(minScale, Math.min(1.15, fitRatio));
       const tx = (size.w - layout.width * scale) / 2;
-      const ty = (size.h - layout.height * scale) / 2;
+      const ty = (size.h - 48 + toolbarHeight - layout.height * scale) / 2;
       const target = { x: tx, y: ty, scale };
-      if (immediate) setViewport(target);
-      else animateViewportTo(target, 220);
+      if (immediate) {
+        if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+        animRef.current = null;
+        setViewport(target);
+      } else animateViewportTo(target, 220);
     },
-    [layout, size, minScale, animateViewportTo],
+    [layout, size, minScale, animateViewportTo, focusLabels],
   );
 
   useEffect(() => {
@@ -372,40 +373,89 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   }, []);
 
   const structureSig = useMemo(
-    () => `${nodes.map((n) => n.id).join(",")}::${direction}::${effectiveGroupBy}::${folderDepth}`,
+    () => JSON.stringify([nodes.map((n) => n.id), direction, effectiveGroupBy, folderDepth]),
     [nodes, direction, effectiveGroupBy, folderDepth],
   );
   const prevSigRef = useRef<string>("");
+  const previousFit = useRef(fitSeq);
+  const previousSize = useRef("");
+  const lastSelected = useRef<string | null>(null);
+  const lastTrace = useRef<ColumnTraceResult | null>(null);
   useEffect(() => {
-    if (size.w > 0 && size.h > 0 && structureSig !== prevSigRef.current) {
-      const firstInit = prevSigRef.current === "";
-      prevSigRef.current = structureSig;
-      fitView(firstInit);
+    if (!size.w || !size.h) return;
+    const dimensions = `${size.w}x${size.h}`;
+    const resized = previousSize.current !== dimensions;
+    const first = !previousSize.current;
+    const requested = previousFit.current !== fitSeq;
+    const changed = prevSigRef.current !== structureSig;
+    const selected = selectedId && layout.nodeMap.get(selectedId);
+    const selectionChanged = lastSelected.current !== selectedId;
+    const newTrace = columnTrace !== lastTrace.current;
+    lastTrace.current = columnTrace;
+    previousFit.current = fitSeq;
+    previousSize.current = dimensions;
+    prevSigRef.current = structureSig;
+    lastSelected.current = selectedId;
+    // On a narrow screen, open a trace at the field being reviewed. Fit and
+    // the 0 key still show the entire path on demand.
+    if (columnTrace && selected && size.w < 600 && (newTrace || resized)) {
+      const cy = selected.y + selected.height / 2;
+      let radius = selected.height / 2;
+      for (const { sourceNode, targetNode } of layout.edges) {
+        const other = sourceNode === selected ? targetNode : targetNode === selected ? sourceNode : null;
+        if (other) radius = Math.max(radius, cy - other.y, other.y + other.height - cy);
+      }
+      // Leave space for the zoom controls below the immediate neighbors.
+      const scale = Math.min(
+        0.92,
+        (size.w - 24) / selected.width,
+        Math.max(0.75, (size.h - 72) / (2 * radius)),
+      );
+      animateViewportTo({
+        x: size.w / 2 - (selected.x + selected.width / 2) * scale,
+        y: (size.h - 48) / 2 - cy * scale,
+        scale,
+      });
+    } else if (!temporary && selected && !requested && (selectionChanged || resized)) {
+      const scale = Math.max(0.9, viewportRef.current.scale);
+      animateViewportTo({
+        x: size.w / 2 - (selected.x + selected.width / 2) * scale,
+        y: (size.h - 48) / 2 - (selected.y + selected.height / 2) * scale,
+        scale,
+      });
+    } else if (requested || changed || resized) {
+      fitView(first);
     }
-  }, [structureSig, size.w, size.h, fitView]);
+  }, [
+    structureSig,
+    size,
+    temporary,
+    columnTrace,
+    fitView,
+    fitSeq,
+    layout.nodeMap,
+    layout.edges,
+    selectedId,
+    animateViewportTo,
+  ]);
 
   useEffect(() => {
-    if (fitSeq > 0) fitView(false);
-  }, [fitSeq, fitView]);
-
-  useEffect(() => {
-    const prevScale = semanticPrevScaleRef.current;
-    semanticPrevScaleRef.current = viewport.scale;
-    if (
-      !semanticZoom ||
-      effectiveGroupBy === "none" ||
-      (focusLabels && focusLabels.length > 0) ||
-      animRef.current !== null
-    ) {
+    const gesture = zoomGesture.current;
+    if (!gesture) return;
+    if (!semanticZoom || effectiveGroupBy === "none" || (focusLabels && focusLabels.length > 0)) {
+      zoomGesture.current = null;
       return;
     }
+    // Compare with the start of the gesture, after wheel inertia settles.
     const timer = setTimeout(() => {
+      zoomGesture.current = null;
       const s = viewportRef.current.scale;
-      if (s >= 0.8 && prevScale < 0.8 && collapsedSchemas.size > 0) {
-        const wcx = (size.w / 2 - viewportRef.current.x) / s;
-        const wcy = (size.h / 2 - viewportRef.current.y) / s;
+      const prevScale = gesture.start;
+      if (s >= 0.8 && s > prevScale * 1.1 && collapsedSchemas.size > 0) {
+        const wcx = (gesture.x - viewportRef.current.x) / s;
+        const wcy = (gesture.y - viewportRef.current.y) / s;
         let bestKey: string | null = null;
-        let bestDist = 480;
+        let bestDist = 185 / s;
         for (const ln of layout.nodes) {
           if (!ln.isCluster || !ln.clusterKey) continue;
           const cx = ln.x + ln.width / 2;
@@ -416,7 +466,10 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
             bestKey = ln.clusterKey;
           }
         }
-        if (bestKey) onToggleSchemaCollapse(bestKey);
+        if (bestKey) {
+          groupToCenter.current = bestKey;
+          onToggleSchemaCollapse(bestKey);
+        }
       } else if (
         s <= 0.24 &&
         prevScale > 0.24 &&
@@ -426,7 +479,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       ) {
         onCollapseAllClusters();
       }
-    }, 160);
+    }, 250);
     return () => clearTimeout(timer);
   }, [
     viewport.scale,
@@ -444,19 +497,50 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
   ]);
 
   useEffect(() => {
-    if (!centerRequest || centerRequest.seq === lastCenterSeqRef.current) return;
+    if (groupToCenter.current) {
+      const group = layout.groups.find((g) => g.name === groupToCenter.current);
+      groupToCenter.current = null;
+      if (group) {
+        const scale = group.collapsed
+          ? Math.min(1, viewportRef.current.scale)
+          : Math.max(0.5, Math.min(1, (size.w - 45) / group.width, (size.h - 140) / group.height));
+        animateViewportTo({
+          x: size.w / 2 - (group.x + group.width / 2) * scale,
+          y: size.h / 2 - (group.y + group.height / 2) * scale,
+          scale,
+        });
+      }
+    }
+    if (!centerRequest) {
+      lastCenterSeqRef.current = null;
+      return;
+    }
+    if (centerRequest.seq === lastCenterSeqRef.current) return;
     const ln = layout.nodeMap.get(centerRequest.id);
     if (!ln || size.w <= 0 || size.h <= 0) return;
     lastCenterSeqRef.current = centerRequest.seq;
-    const targetScale = Math.max(0.85, Math.min(1.15, viewportRef.current.scale));
+    const { x, y, scale } = viewportRef.current;
+    // Expanding SQL for an already readable step should leave the rest of
+    // the trace in place. The explicit Center action always targets the origin.
+    if (
+      columnTrace &&
+      centerRequest.id !== columnTrace.origin[0] &&
+      scale >= 0.72 &&
+      x + ln.x * scale >= 8 &&
+      x + (ln.x + ln.width) * scale <= size.w - 8 &&
+      y + ln.y * scale >= 8 &&
+      y + (ln.y + ln.height) * scale <= size.h - 48
+    )
+      return;
+    const targetScale = Math.max(0.9, scale);
     const cx = ln.x + ln.width / 2;
     const cy = ln.y + ln.height / 2;
     animateViewportTo({
       x: size.w / 2 - cx * targetScale,
-      y: size.h / 2 - cy * targetScale,
+      y: (size.h - 48) / 2 - cy * targetScale,
       scale: targetScale,
     });
-  }, [centerRequest, layout.nodeMap, size.w, size.h, animateViewportTo]);
+  }, [centerRequest, columnTrace, layout, size.w, size.h, animateViewportTo]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -502,17 +586,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       blastRadiusMap,
       maxBlastRadius,
     );
-  }, [
-    showMinimap,
-    layout,
-    viewport,
-    size,
-    selectedId,
-    isDark,
-    colorLens,
-    blastRadiusMap,
-    maxBlastRadius,
-  ]);
+  }, [showMinimap, layout, viewport, size, selectedId, isDark, colorLens, blastRadiusMap, maxBlastRadius]);
 
   const toWorld = useCallback((clientX: number, clientY: number) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -526,13 +600,19 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
     };
   }, []);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLCanvasElement>) => {
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
+      const rect = canvas.getBoundingClientRect();
       const mx = e.clientX - rect.left;
       const my = e.clientY - rect.top;
-      const factor = Math.exp(-e.deltaY * 0.0014);
+      if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+      animRef.current = null;
+      const start = zoomGesture.current?.start ?? viewportRef.current.scale;
+      zoomGesture.current = { start, x: mx, y: my };
+      const factor = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.02 : 0.0014));
       setViewport((prev) => {
         const nextScale = Math.max(minScale, Math.min(MAX_SCALE, prev.scale * factor));
         const ratio = nextScale / prev.scale;
@@ -542,12 +622,35 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
           y: my - (my - prev.y) * ratio,
         };
       });
+    };
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", handleWheel);
+  }, [minScale]);
+
+  const toggleGroup = useCallback(
+    (key: string) => {
+      groupToCenter.current = key;
+      setKeyboardId(null);
+      onToggleSchemaCollapse(key);
     },
-    [minScale],
+    [onToggleSchemaCollapse],
   );
 
   const handlePointerDown = useCallback((e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
+    setKeyboardId(null);
+    if (e.pointerType === "touch") {
+      fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      if (fingers.current.size > 1) {
+        dragRef.current = null;
+        return;
+      }
+    }
+    if (!e.isPrimary) return;
+    zoomGesture.current = null;
+    if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+    animRef.current = null;
     e.currentTarget.setPointerCapture(e.pointerId);
     const vp = viewportRef.current;
     dragRef.current = {
@@ -562,6 +665,36 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
 
   const handlePointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (e.pointerType === "touch" && fingers.current.has(e.pointerId)) {
+        const previous = fingers.current.get(e.pointerId)!;
+        fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (fingers.current.size === 2) {
+          const other = [...fingers.current.entries()].find(([id]) => id !== e.pointerId)![1];
+          const before = Math.hypot(previous.x - other.x, previous.y - other.y);
+          const after = Math.hypot(e.clientX - other.x, e.clientY - other.y);
+          if (before < 1 || after < 1) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const mx = (e.clientX + other.x) / 2 - rect.left;
+          const my = (e.clientY + other.y) / 2 - rect.top;
+          const dx = (e.clientX - previous.x) / 2;
+          const dy = (e.clientY - previous.y) / 2;
+          zoomGesture.current = {
+            start: zoomGesture.current?.start ?? viewportRef.current.scale,
+            x: mx,
+            y: my,
+          };
+          setViewport((prev) => {
+            const scale = Math.max(minScale, Math.min(MAX_SCALE, (prev.scale * after) / before));
+            return {
+              scale,
+              x: mx - ((mx - dx - prev.x) * scale) / prev.scale,
+              y: my - ((my - dy - prev.y) * scale) / prev.scale,
+            };
+          });
+          return;
+        }
+        if (!dragRef.current) return;
+      }
       const drag = dragRef.current;
       if (drag?.active) {
         const dx = e.clientX - drag.startX;
@@ -602,12 +735,20 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       } else if (hit.kind === "node") {
         setHoveredId(hit.nodeId);
         setHoveredCol(null);
-        setHoveredTip(hit.isGroupNode ? `Click to expand ${hit.groupName}` : null);
+        setHoveredTip(
+          hit.isGroupNode
+            ? `Expand ${hit.groupName} · double-click to isolate`
+            : (layout.nodeMap.get(hit.nodeId)?.node.full_name ?? hit.nodeId),
+        );
         setCursorMode("pointer");
       } else if (hit.kind === "edge") {
         setHoveredId(null);
         setHoveredCol(null);
-        setHoveredTip(edgeTooltipSummary(hit.edge.edge));
+        setHoveredTip(
+          (hit.edge.weight ?? 1) > 1
+            ? hit.edge.weight + " connections between groups. Expand both groups for details."
+            : edgeTooltipSummary(hit.edge.edge),
+        );
         setCursorMode("default");
       } else {
         setHoveredId(null);
@@ -616,17 +757,18 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
         setCursorMode("grab");
       }
     },
-    [layout, toWorld, hiddenNeighbors],
+    [layout, toWorld, hiddenNeighbors, minScale],
   );
 
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
+      fingers.current.delete(e.pointerId);
       const drag = dragRef.current;
       dragRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
-      if (drag?.moved) {
+      if (!drag || drag.moved) {
         setCursorMode("grab");
         return;
       }
@@ -637,9 +779,9 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       } else if (hit.kind === "expand_downstream") {
         onExpandFrontier?.(hit.nodeId, "down");
       } else if (hit.kind === "group_toggle") {
-        onToggleSchemaCollapse(hit.groupName);
+        toggleGroup(hit.groupName);
       } else if (hit.kind === "node_expand") {
-        onToggleNodeExpand(hit.nodeId);
+        if (!columnTrace) onToggleNodeExpand(hit.nodeId);
       } else if (hit.kind === "column") {
         onTraceColumn(hit.nodeId, hit.columnName);
       } else if (hit.kind === "node") {
@@ -652,10 +794,10 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
             const gName = hit.groupName;
             clusterClickTimerRef.current = window.setTimeout(() => {
               clusterClickTimerRef.current = null;
-              onToggleSchemaCollapse(gName);
+              toggleGroup(gName);
             }, 180);
           } else {
-            onToggleSchemaCollapse(hit.groupName);
+            toggleGroup(hit.groupName);
           }
         } else {
           onSelectNode(hit.nodeId, { shiftKey: e.shiftKey });
@@ -669,9 +811,10 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       toWorld,
       hiddenNeighbors,
       onExpandFrontier,
-      onToggleSchemaCollapse,
+      toggleGroup,
       onDrillIntoCluster,
       onToggleNodeExpand,
+      columnTrace,
       onTraceColumn,
       onSelectNode,
     ],
@@ -689,26 +832,20 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
         if (hit.isGroupNode && onDrillIntoCluster) {
           onDrillIntoCluster(hit.groupName);
         } else if (!hit.isGroupNode) {
-          onToggleNodeExpand(hit.nodeId);
+          if (!columnTrace) onToggleNodeExpand(hit.nodeId);
         }
         return;
       }
       if (hit.kind === "none" && onDrillIntoCluster) {
         for (const grp of layout.groups) {
-          if (
-            !grp.collapsed &&
-            wx >= grp.x &&
-            wx <= grp.x + grp.width &&
-            wy >= grp.y &&
-            wy <= grp.y + 38
-          ) {
+          if (!grp.collapsed && wx >= grp.x && wx <= grp.x + grp.width && wy >= grp.y && wy <= grp.y + 38) {
             onDrillIntoCluster(grp.name);
             return;
           }
         }
       }
     },
-    [layout, toWorld, hiddenNeighbors, onToggleNodeExpand, onDrillIntoCluster],
+    [layout, toWorld, hiddenNeighbors, onToggleNodeExpand, onDrillIntoCluster, columnTrace],
   );
 
   const handleMinimapClick = useCallback(
@@ -740,6 +877,7 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
       const ratio = nextScale / vp.scale;
       const cx = size.w / 2;
       const cy = size.h / 2;
+      zoomGesture.current = { start: vp.scale, x: cx, y: cy };
       animateViewportTo({
         scale: nextScale,
         x: cx - (cx - vp.x) * ratio,
@@ -749,17 +887,56 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
     [minScale, size, animateViewportTo],
   );
 
+  const keyboardNode = keyboardId ? layout.nodeMap.get(keyboardId) : undefined;
   const scalePct = Math.round(viewport.scale * 100);
   const hasFocusBar = Boolean(focusLabels && focusLabels.length > 0 && focusDepth && onFocusDepthChange);
 
   return (
-    <div ref={containerRef} className="relative flex-1 h-full overflow-hidden select-none">
+    <div ref={containerRef} className="canvas-frame relative flex-1 min-h-0 overflow-hidden select-none">
       <canvas
         ref={canvasRef}
-        onWheel={handleWheel}
+        tabIndex={0}
+        aria-label="Lineage graph. Arrow keys select objects and groups. Enter toggles a group. Shift Enter isolates a group. Plus and minus zoom, zero fits the graph."
+        onBlur={() => setKeyboardId(null)}
+        onKeyDown={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          if (event.key === "+" || event.key === "=") zoomBy(1.25);
+          else if (event.key === "-") zoomBy(0.8);
+          else if (event.key === "Enter" && keyboardNode?.clusterKey) {
+            if (event.shiftKey && onDrillIntoCluster) onDrillIntoCluster(keyboardNode.clusterKey);
+            else toggleGroup(keyboardNode.clusterKey);
+          } else if (["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"].includes(event.key)) {
+            const ordered = layout.nodes;
+            if (!ordered.length) return;
+            const index = ordered.findIndex((n) => n.node.id === (keyboardNode?.node.id ?? selectedId));
+            const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+            const next =
+              index < 0
+                ? forward
+                  ? 0
+                  : ordered.length - 1
+                : (index + (forward ? 1 : -1) + ordered.length) % ordered.length;
+            const item = ordered[next];
+            setKeyboardId(item.node.id);
+            if (item.isCluster) {
+              const scale = Math.max(0.85, viewport.scale);
+              animateViewportTo({
+                x: size.w / 2 - (item.x + item.width / 2) * scale,
+                y: size.h / 2 - (item.y + item.height / 2) * scale,
+                scale,
+              });
+            } else onSelectNode(item.node.id, { shiftKey: event.shiftKey });
+          } else return;
+          event.preventDefault();
+        }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={(e) => {
+          fingers.current.delete(e.pointerId);
+          dragRef.current = null;
+          setCursorMode("default");
+        }}
         onDoubleClick={handleDoubleClick}
         onPointerLeave={() => {
           setHoveredId(null);
@@ -772,365 +949,155 @@ export const LineageCanvas: React.FC<LineageCanvasProps> = ({
           height: "100%",
           display: "block",
           cursor: cursorMode,
+          touchAction: "none",
         }}
       />
 
-      {/* Top Floating Overlays (Flex stack avoids collisions between Cluster, Trace, Legend & Tip pills) */}
-      <div className="pointer-events-none absolute top-3 inset-x-3 z-20 flex items-start justify-between gap-2">
-        <div className="flex flex-col items-start gap-1.5 min-w-0 max-w-[calc(100%-210px)]">
-          {/* Macro Cluster Overview Pill */}
-          {effectiveGroupBy !== "none" && clusterKeysCount > 0 && !hasFocusBar && (
-            <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)]/95 backdrop-blur shadow-lg text-xs">
-              <Layers className="w-3.5 h-3.5 text-[var(--df-accent)] shrink-0" />
-              <span className="font-medium text-[var(--df-text)]">
-                Clustered by <span className="capitalize font-semibold">{effectiveGroupBy}</span>
-              </span>
-              <span className="text-[11px] font-mono text-[var(--df-text-subtle)]">
-                · {collapsedInView}/{clusterKeysCount} collapsed
-              </span>
-              {onExpandAllClusters && collapsedInView > 0 && (
-                <button
-                  type="button"
-                  onClick={onExpandAllClusters}
-                  className="ml-1 px-2 py-0.5 rounded-md bg-[var(--df-surface-2)] hover:bg-[var(--df-border)] text-[11px] font-medium text-[var(--df-text)]"
-                >
-                  Expand All
-                </button>
-              )}
-              {onCollapseAllClusters && collapsedInView < clusterKeysCount && (
-                <button
-                  type="button"
-                  onClick={onCollapseAllClusters}
-                  className="px-2 py-0.5 rounded-md bg-[var(--df-surface-2)] hover:bg-[var(--df-border)] text-[11px] font-medium text-[var(--df-text)]"
-                >
-                  Collapse All
-                </button>
-              )}
-              {onGroupByChange && (
-                <button
-                  type="button"
-                  onClick={() => onGroupByChange("none")}
-                  className="px-2 py-0.5 rounded-md hover:bg-[var(--df-surface-2)] text-[11px] text-[var(--df-text-subtle)]"
-                >
-                  Flat
-                </button>
-              )}
-            </div>
+      {nodes.length === 0 && (
+        <div className="canvas-empty">
+          <strong>No objects to display</strong>
+          <button className="btn" onClick={onReset}>
+            Reset filters
+          </button>
+        </div>
+      )}
+      {effectiveGroupBy !== "none" && clusterKeysCount > 0 && !hasFocusBar && (
+        <div className="canvas-bar group-bar">
+          <Layers />
+          <span>
+            {collapsedInView} of {quantity(clusterKeysCount, "group")} collapsed
+          </span>
+          {onExpandAllClusters && collapsedInView > 0 && (
+            <button onClick={onExpandAllClusters}>Expand all</button>
           )}
-
-          {/* Neighborhood Focus Bar */}
-          {hasFocusBar && focusDepth && onFocusDepthChange && (
-            <div className="pointer-events-auto flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--df-accent)]/45 bg-[var(--df-surface)]/95 backdrop-blur shadow-lg text-xs whitespace-nowrap max-w-full overflow-x-auto">
-              <span className="text-[11px] font-semibold text-cyan-500">← Up</span>
-              <div className="inline-flex items-center gap-0.5 bg-[var(--df-surface-2)] rounded-full p-0.5">
-                {DEPTH_OPTIONS.map((opt) => {
-                  const active = focusDepth.upDepth === opt.value;
-                  return (
-                    <button
-                      key={`up-${opt.label}`}
-                      type="button"
-                      onClick={() => onFocusDepthChange({ ...focusDepth, upDepth: opt.value })}
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono transition-colors ${
-                        active
-                          ? "bg-cyan-500 text-white font-bold"
-                          : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <span className="inline-flex items-center gap-1 font-semibold text-[var(--df-text)] max-w-[180px] truncate px-1">
-                <Crosshair className="w-3 h-3 text-[var(--df-accent)] shrink-0" />
-                <span className="truncate">{focusLabels?.join(", ")}</span>
-              </span>
-
-              <div className="inline-flex items-center gap-0.5 bg-[var(--df-surface-2)] rounded-full p-0.5">
-                {DEPTH_OPTIONS.map((opt) => {
-                  const active = focusDepth.downDepth === opt.value;
-                  return (
-                    <button
-                      key={`dn-${opt.label}`}
-                      type="button"
-                      onClick={() => onFocusDepthChange({ ...focusDepth, downDepth: opt.value })}
-                      className={`px-2 py-0.5 rounded-full text-[10.5px] font-mono transition-colors ${
-                        active
-                          ? "bg-amber-500 text-white font-bold"
-                          : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <span className="text-[11px] font-semibold text-amber-500">Down →</span>
-
-              {onClearFocus && (
-                <button
-                  type="button"
-                  onClick={onClearFocus}
-                  className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--df-surface-2)] hover:bg-[var(--df-border)] text-[var(--df-text-muted)] text-[11px] font-medium"
-                >
-                  <X className="w-3 h-3" />
-                  <span>Exit</span>
-                </button>
-              )}
-            </div>
+          {onCollapseAllClusters && collapsedInView < clusterKeysCount && (
+            <button onClick={onCollapseAllClusters}>Collapse all</button>
           )}
-
-          {/* Path / Column Trace Banner */}
-          {(columnTrace || (pathTrace && pathTrace.node_ids.length > 0)) && (
-            <div className="pointer-events-auto flex items-center gap-2.5 px-3 py-1.5 rounded-full border border-[var(--df-accent)]/50 bg-[var(--df-surface)]/95 backdrop-blur shadow-lg text-xs whitespace-nowrap max-w-full">
-              {columnTrace ? (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
-                  <span className="font-semibold text-[var(--df-text)] truncate max-w-[300px]">
-                    Column Lineage:{" "}
-                    <code className="font-mono text-[var(--df-accent)]">
-                      {columnTrace.origin[0]}.{columnTrace.origin[1]}
-                    </code>
-                  </span>
-                  <span className="text-[var(--df-text-subtle)] tabular-nums shrink-0">
-                    {columnTrace.nodes.length} cols · {columnTrace.edges.length} hops
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0" />
-                  <span className="font-semibold text-[var(--df-text)] shrink-0">
-                    Directed Path Trace
-                  </span>
-                  <span className="text-[var(--df-text-subtle)] tabular-nums shrink-0">
-                    {pathTrace?.node_ids.length ?? 0} nodes · {pathTrace?.edges.length ?? 0} edges
-                  </span>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={onClearTrace}
-                className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--df-surface-2)] hover:bg-[var(--df-border)] text-[var(--df-text-muted)] text-[11px] font-medium whitespace-nowrap"
+          {onToggleSemanticZoom && (
+            <button
+              aria-pressed={semanticZoom}
+              onClick={onToggleSemanticZoom}
+              title="Expand the nearest group after zooming in, and collapse groups after zooming out"
+            >
+              <Sparkles /> Auto
+            </button>
+          )}
+        </div>
+      )}
+      {hasFocusBar && focusDepth && onFocusDepthChange && (
+        <div className="canvas-bar focus-bar">
+          <Crosshair />
+          <b>{focusLabels?.join(", ")}</b>
+          {(["upDepth", "downDepth"] as const).map((key) => (
+            <label key={key}>
+              {key === "upDepth" ? "Upstream" : "Downstream"}
+              <select
+                value={focusDepth[key] ?? "all"}
+                onChange={(e) =>
+                  onFocusDepthChange({
+                    ...focusDepth,
+                    [key]: e.target.value === "all" ? null : Number(e.target.value),
+                  })
+                }
               >
-                <X className="w-3 h-3" />
-                <span>Esc</span>
-              </button>
-            </div>
-          )}
+                {DEPTH_OPTIONS.map((opt) => (
+                  <option key={opt.label} value={opt.value ?? "all"}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <button onClick={onClearFocus} title="Clear focus">
+            <X />
+          </button>
         </div>
-
-        {/* Right Overlay Slot: Subtle hover hint pill OR active Color Lens Legend */}
-        <div className="shrink-0 flex flex-col items-end">
-          {hoveredTip ? (
-            <div className="px-2.5 py-1 rounded-md border border-[var(--df-border-strong)] bg-[var(--df-surface)]/95 backdrop-blur text-[11px] font-mono text-[var(--df-text-muted)] shadow-sm max-w-[260px] truncate">
-              {hoveredTip}
-            </div>
-          ) : (
-            colorLens &&
-            colorLens !== "layer" &&
-            legendEntries.length > 0 && (
-              <div className="max-w-[200px] px-2.5 py-2 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)]/92 backdrop-blur shadow-lg space-y-1 text-[10.5px]">
-                <div className="font-bold uppercase tracking-wider text-[9.5px] text-[var(--df-text-subtle)]">
-                  Color: {colorLens.replace("_", " ")}
-                </div>
-                <div className="space-y-0.5">
-                  {legendEntries.slice(0, 7).map((item) => (
-                    <div key={item.label} className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: item.color }}
-                        />
-                        <span className="truncate text-[var(--df-text)]">{item.label}</span>
-                      </span>
-                      <span className="font-mono text-[9.5px] text-[var(--df-text-subtle)] shrink-0">
-                        {item.count}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )
+      )}
+      {hoveredTip && <div className="graph-tip">{hoveredTip}</div>}
+      {!hoveredTip && colorLens && colorLens !== "layer" && legendEntries.length > 0 && (
+        <details className="canvas-legend">
+          <summary>Color by {colorLens === "blast_radius" ? "impact" : colorLens}</summary>
+          {colorLens === "blast_radius" && (
+            <p>Relative to the largest downstream count. Groups use their highest count.</p>
           )}
-        </div>
-      </div>
+          {collapsedInView > 0 && colorLens !== "blast_radius" && <p>Gray groups contain mixed values.</p>}
+          {legendEntries.map((item) => (
+            <div key={item.label}>
+              <i style={{ background: item.color }} />
+              <span>{item.label}</span>
+              <b>{item.count}</b>
+            </div>
+          ))}
+        </details>
+      )}
 
+      <span className="sr-only" role="status">
+        {keyboardNode?.isCluster
+          ? keyboardNode.node.label +
+            ", " +
+            quantity(keyboardNode.memberCount ?? 0, "object") +
+            ". Enter to expand."
+          : (keyboardNode?.node.full_name ??
+            (selectedId ? layout.nodeMap.get(selectedId)?.node.full_name : nodes.length + " objects"))}
+      </span>
       {/* Bottom-left Minimap */}
-      {showMinimap && layout.nodes.length > 0 && (
-        <div className="absolute bottom-3 left-3 z-20 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)]/95 shadow-lg overflow-hidden">
+      {showMinimap && size.w >= 650 && layout.nodes.length > 0 && (
+        <div className="graph-minimap">
           <canvas
             ref={minimapRef}
+            role="img"
+            aria-label="Graph overview"
             onClick={handleMinimapClick}
             style={{ width: 168, height: 104, display: "block", cursor: "crosshair" }}
           />
         </div>
       )}
 
-      {/* Bottom-right Tactile Floating Control Dock */}
-      <div
-        className={`absolute bottom-3 right-3 z-20 flex items-center gap-0.5 p-1 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)]/95 backdrop-blur shadow-lg overflow-x-auto ${
-          showMinimap && layout.nodes.length > 0 ? "max-w-[calc(100%-188px)]" : "max-w-[calc(100%-24px)]"
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => zoomBy(0.8)}
-          title="Zoom out"
-          className="h-7 w-7 shrink-0 flex items-center justify-center rounded-lg hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-        >
-          <Minus className="w-3.5 h-3.5" />
+      <div className="canvas-dock" role="group" aria-label="Diagram controls">
+        <button onClick={() => zoomBy(0.8)} title="Zoom out" aria-label="Zoom out">
+          <Minus />
         </button>
-        <span className="w-10 shrink-0 text-center text-[11px] font-mono tabular-nums text-[var(--df-text-muted)]">
+        <button onClick={() => zoomBy(1 / viewport.scale)} title="Actual size" className="scale">
           {scalePct}%
-        </span>
-        <button
-          type="button"
-          onClick={() => zoomBy(1.25)}
-          title="Zoom in"
-          className="h-7 w-7 shrink-0 flex items-center justify-center rounded-lg hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-        >
-          <Plus className="w-3.5 h-3.5" />
         </button>
-        <button
-          type="button"
-          onClick={() => fitView(false)}
-          title="Fit graph to view (0)"
-          className="h-7 w-7 shrink-0 flex items-center justify-center rounded-lg hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
+        <button onClick={() => zoomBy(1.25)} title="Zoom in" aria-label="Zoom in">
+          <Plus />
         </button>
-
-        <div className="w-px h-4 bg-[var(--df-border)] mx-0.5 shrink-0" />
-
+        <button onClick={() => fitView(false)} title="Fit graph to view (0)" aria-label="Fit graph">
+          <Maximize2 />
+        </button>
+        <i />
         <button
-          type="button"
           onClick={() => onDirectionChange(direction === "LR" ? "TB" : "LR")}
-          title={`Layout direction: ${direction} (click to switch)`}
-          className="h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg hover:bg-[var(--df-surface-2)] text-[11px] font-medium text-[var(--df-text)]"
+          title={direction === "LR" ? "Switch to vertical layout" : "Switch to horizontal layout"}
         >
-          {direction === "LR" ? (
-            <ArrowRightLeft className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-          ) : (
-            <ArrowDownUp className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-          )}
-          <span>{direction}</span>
+          {direction === "LR" ? <ArrowRightLeft /> : <ArrowDownUp />}
         </button>
-
-        {onGroupByChange ? (
-          <div className="h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg bg-[var(--df-surface-2)] text-[11px] font-medium text-[var(--df-text)]">
-            <Layers className="w-3 h-3 text-[var(--df-accent)] shrink-0" />
-            <select
-              aria-label="Dock cluster mode"
-              value={effectiveGroupBy}
-              onChange={(e) => onGroupByChange(e.target.value as GroupByMode)}
-              className="bg-transparent text-[11px] font-medium text-[var(--df-text)] outline-none cursor-pointer"
-            >
-              <option value="none">Flat</option>
-              <option value="database">Database</option>
-              <option value="schema">Schema</option>
-              <option value="folder">Folder</option>
-              <option value="layer">Layer</option>
-            </select>
-            {effectiveGroupBy === "folder" && onFolderDepthChange && (
-              <div className="inline-flex items-center gap-0.5 pl-1 border-l border-[var(--df-border)]">
-                {([1, 2, 0] as FolderDepth[]).map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => onFolderDepthChange(d)}
-                    title={d === 0 ? "Full leaf folders" : `Collapse folders to depth ${d}`}
-                    className={`px-1 py-0.5 rounded text-[9.5px] font-mono transition-colors ${
-                      folderDepth === d
-                        ? "bg-[var(--df-accent)] text-white font-bold"
-                        : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-                    }`}
-                  >
-                    {d === 0 ? "All" : `L${d}`}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
+        {!temporary && (
           <button
-            type="button"
-            onClick={onToggleGroupBySchema}
-            title="Toggle schema swimlane containers"
-            className={`h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
-              groupBySchema
-                ? "bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-                : "hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-            }`}
+            aria-pressed={autoExpandColumns}
+            onClick={onToggleAutoExpandColumns}
+            disabled={nodes.length > 45 || collapsedInView > 0}
+            title={
+              collapsedInView > 0
+                ? "Expand groups first"
+                : nodes.length > 45
+                  ? "Focus on 45 or fewer objects to expand all columns"
+                  : "Expand columns"
+            }
           >
-            <Layers className="w-3.5 h-3.5" />
-            {size.w >= 760 && <span>Schemas</span>}
+            <Columns3 />
           </button>
         )}
-
-        {onToggleSemanticZoom && (
+        {size.w >= 650 && (
           <button
-            type="button"
-            onClick={onToggleSemanticZoom}
-            title="Semantic Zoom: automatically expand cluster at high zoom and collapse when zooming out"
-            className={`h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
-              semanticZoom
-                ? "bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-                : "hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-            }`}
+            title="Toggle minimap"
+            aria-pressed={showMinimap}
+            onClick={() => setShowMinimap((m) => !m)}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            {size.w >= 760 && <span>Auto</span>}
+            <MapIcon />
           </button>
         )}
-
-        <button
-          type="button"
-          onClick={onToggleAutoExpandColumns}
-          title="Expand / collapse inline columns on cards"
-          className={`h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg text-[11px] font-medium transition-colors ${
-            autoExpandColumns
-              ? "bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-              : "hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-          }`}
-        >
-          <Columns3 className="w-3.5 h-3.5" />
-          {size.w >= 760 && <span>Cols</span>}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowMinimap((m) => !m)}
-          title="Toggle minimap"
-          className={`h-7 w-7 shrink-0 flex items-center justify-center rounded-lg transition-colors ${
-            showMinimap
-              ? "bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-              : "hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-          }`}
-        >
-          <MapIcon className="w-3.5 h-3.5" />
-        </button>
-
-        <div className="w-px h-4 bg-[var(--df-border)] mx-0.5 shrink-0" />
-
-        <button
-          type="button"
-          onClick={() => onExportSvg(layout, visualState)}
-          title="Export SVG"
-          className="h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg hover:bg-[var(--df-surface-2)] text-[11px] font-medium text-[var(--df-text-muted)]"
-        >
-          <Download className="w-3.5 h-3.5" />
-          {size.w >= 760 && <span>SVG</span>}
-        </button>
-        <button
-          type="button"
-          onClick={() => onExportPng(layout, visualState)}
-          title="Export 2x HiDPI PNG"
-          className="h-7 px-1.5 shrink-0 inline-flex items-center gap-1 rounded-lg hover:bg-[var(--df-surface-2)] text-[11px] font-medium text-[var(--df-text-muted)]"
-        >
-          <ImageIcon className="w-3.5 h-3.5" />
-          {size.w >= 760 && <span>PNG</span>}
-        </button>
       </div>
     </div>
   );

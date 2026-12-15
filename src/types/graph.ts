@@ -1,20 +1,23 @@
-export type Dialect =
-  | "auto"
-  | "denodo"
-  | "dbt"
-  | "postgres"
-  | "snowflake"
-  | "mysql"
-  | "tsql"
-  | "oracle"
-  | "sqlite"
-  | "bigquery"
-  | "duckdb"
-  | "redshift"
-  | "spark"
-  | "clickhouse"
-  | "trino"
-  | "ansi";
+export const DIALECT_OPTIONS = [
+  { value: "auto", label: "Auto Detect" },
+  { value: "denodo", label: "Denodo VQL" },
+  { value: "dbt", label: "dbt" },
+  { value: "postgres", label: "PostgreSQL" },
+  { value: "snowflake", label: "Snowflake" },
+  { value: "redshift", label: "Redshift" },
+  { value: "bigquery", label: "BigQuery" },
+  { value: "duckdb", label: "DuckDB" },
+  { value: "spark", label: "Spark / Databricks" },
+  { value: "clickhouse", label: "ClickHouse" },
+  { value: "trino", label: "Trino / Presto" },
+  { value: "mysql", label: "MySQL" },
+  { value: "tsql", label: "T-SQL" },
+  { value: "oracle", label: "Oracle" },
+  { value: "sqlite", label: "SQLite" },
+  { value: "ansi", label: "ANSI SQL" },
+] as const;
+
+export type Dialect = (typeof DIALECT_OPTIONS)[number]["value"];
 
 export type NodeType =
   | "table"
@@ -76,6 +79,7 @@ export interface ColumnTraceResult {
 }
 
 export interface PathsBetweenResult {
+  ordered?: boolean;
   node_ids: string[];
   edges: GraphEdge[];
 }

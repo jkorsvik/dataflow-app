@@ -39,10 +39,12 @@ export interface LayoutNode {
   rank: number;
   schemaGroup: string;
   expanded: boolean;
+  traceMode?: boolean;
   isGroupNode: boolean;
   isCluster?: boolean;
   clusterKey?: string;
   clusterCount?: number;
+  clusterMembers?: GraphNode[];
   clusterSummary?: string;
   clusterAccent?: string;
   objectClass?: string;
@@ -55,13 +57,47 @@ export interface LayoutNode {
   columnPorts: Map<string, ColumnPortLayout>;
 }
 
+interface Waypoint { x: number; y: number; span?: number }
+export interface Curve {
+  cp1x: number; cp1y: number; cp2x: number; cp2y: number;
+  tx: number; ty: number;
+}
+
+/** Each intermediate rank reserves an empty lane for this connection.
+ * Cross the rank straight, bending only in the gaps on either side. */
+function routeVia(
+  direction: LayoutDirection, sx: number, sy: number, tx: number, ty: number, via: Waypoint[],
+): Curve[] {
+  const result: Curve[] = [];
+  const horizontal = direction === "LR";
+  function connect(x: number, y: number) {
+    const midX = (sx + x) / 2;
+    const midY = (sy + y) / 2;
+    result.push({
+      cp1x: horizontal ? midX : sx, cp1y: horizontal ? sy : midY,
+      cp2x: horizontal ? midX : x, cp2y: horizontal ? y : midY, tx: x, ty: y,
+    });
+    sx = x;
+    sy = y;
+  }
+  for (const { x, y, span = 0 } of via) {
+    const dx = horizontal ? span / 2 : 0;
+    const dy = horizontal ? 0 : span / 2;
+    connect(x - dx, y - dy);
+    if (span) connect(x + dx, y + dy);
+  }
+  connect(tx, ty);
+  return result;
+}
+
 export interface LayoutEdge {
   edge: GraphEdge;
   sourceNode: LayoutNode;
   targetNode: LayoutNode;
   reversed: boolean;
   weight?: number;
-  waypoints?: { x: number; y: number }[];
+  waypoints?: Waypoint[];
+  curves?: Curve[];
   cp1x: number;
   cp1y: number;
   cp2x: number;
@@ -107,6 +143,7 @@ export interface LayoutOptions {
   collapsedSchemas: Set<string>;
   expandedNodes: Set<string>;
   autoExpandColumns?: boolean;
+  traceMode?: boolean;
 }
 
 function medianOf(values: number[]): number {
@@ -137,12 +174,13 @@ interface BoxGraphConfig {
   maxRankItems: number;
   maxRankCrossSpan: number;
   maxOrphanGridCols: number;
+  traceMode?: boolean;
 }
 
 interface BoxGraphResult {
   positions: Map<string, { x: number; y: number }>;
   ranks: Map<string, number>;
-  dummyPos: Map<string, { x: number; y: number }>;
+  dummyPos: Map<string, Waypoint>;
   edgeDummyChain: Map<string, string[]>;
   reversedPairKeys: Set<string>;
   width: number;
@@ -173,7 +211,7 @@ function layoutBoxGraph(
 
   const positions = new Map<string, { x: number; y: number }>();
   const ranks = new Map<string, number>();
-  const dummyPos = new Map<string, { x: number; y: number }>();
+  const dummyPos = new Map<string, Waypoint>();
   const edgeDummyChain = new Map<string, string[]>();
   const reversedPairKeys = new Set<string>();
 
@@ -256,7 +294,7 @@ function layoutBoxGraph(
   }
   components.sort((a, b) => b.length - a.length || a[0].localeCompare(b[0]));
 
-  const DUMMY_CROSS_SIZE = 16;
+  const DUMMY_CROSS_SIZE = config.traceMode ? (direction === "TB" ? 116 : 32) : 16;
   interface PlacedComponent {
     ids: string[];
     dummyIds: string[];
@@ -667,10 +705,10 @@ function layoutBoxGraph(
             : mPos + rankMainSize[r] / 2;
           const px = direction === "LR" ? centerMain : crossC + DUMMY_CROSS_SIZE / 2;
           const py = direction === "LR" ? crossC + DUMMY_CROSS_SIZE / 2 : centerMain;
-          dummyPos.set(id, { x: px, y: py });
-          minX = Math.min(minX, px - 8);
+          dummyPos.set(id, { x: px, y: py, span: rankMainSize[r] });
+          minX = Math.min(minX, px - (direction === "TB" ? DUMMY_CROSS_SIZE / 2 : 8));
           minY = Math.min(minY, py - 8);
-          maxX = Math.max(maxX, px + 8);
+          maxX = Math.max(maxX, px + (direction === "TB" ? DUMMY_CROSS_SIZE / 2 : 8));
           maxY = Math.max(maxY, py + 8);
         }
       }
@@ -708,11 +746,37 @@ function layoutBoxGraph(
     0,
   );
   const widestComp = placedComponents.reduce((m, c) => Math.max(m, c.width), 0);
-  const targetRowWidth = Math.max(
+  let targetRowWidth = Math.max(
     widestComp,
     Math.sqrt(Math.max(totalCompArea, 400_000) * 1.6),
     960,
   );
+
+  if (placedComponents.length > 1 && placedComponents.length <= 16) {
+    // Small disconnected diagrams often fit much better beside each other.
+    // Try component boundaries, choosing the largest fit in a landscape viewport.
+    const widths = new Set([targetRowWidth]);
+    let candidate = 0;
+    for (const comp of placedComponents) {
+      candidate += (candidate ? compGapX : 0) + comp.width;
+      widths.add(Math.max(widestComp, candidate));
+    }
+    let best = Infinity;
+    for (const width of widths) {
+      let x = 0, rowH = 0, h = 0, w = 0;
+      for (const comp of placedComponents) {
+        if (x && x + comp.width > width) {
+          h += rowH + compGapY;
+          x = rowH = 0;
+        }
+        w = Math.max(w, x + comp.width);
+        x += comp.width + compGapX;
+        rowH = Math.max(rowH, comp.height);
+      }
+      const cost = Math.max(w / 1.6, h + rowH);
+      if (cost < best) { best = cost; targetRowWidth = width; }
+    }
+  }
 
   let shelfX = margin;
   let shelfY = margin;
@@ -818,6 +882,7 @@ export function computeLayout(
     collapsedSchemas,
     expandedNodes,
     autoExpandColumns,
+    traceMode = false,
   } = options;
   const groupMode: GroupByMode = options.groupBy ?? (groupBySchema ? "schema" : "none");
   const activeGrouping = groupMode !== "none";
@@ -859,6 +924,7 @@ export function computeLayout(
     isCluster: boolean;
     clusterKey?: string;
     clusterCount?: number;
+  clusterMembers?: GraphNode[];
     clusterSummary?: string;
     clusterAccent?: string;
     objectClass: string;
@@ -917,6 +983,7 @@ export function computeLayout(
           isCluster: true,
           clusterKey: gk,
           clusterCount: members.length,
+          clusterMembers: members,
           clusterSummary: summary,
           clusterAccent: topMeta.accent,
           objectClass: topClass,
@@ -997,17 +1064,18 @@ export function computeLayout(
       !item.isGroupNode && (expandedNodes.has(n.id) || autoExpandAll) && cols.length > 0;
     const visibleColumns = expanded ? cols.slice(0, MAX_VISIBLE_COLS) : [];
     const hiddenColumnsCount = expanded ? Math.max(0, cols.length - MAX_VISIBLE_COLS) : 0;
-    const headerH = item.isCluster ? CLUSTER_HEIGHT : BASE_CARD_HEIGHT;
+    const headerH = item.isCluster ? CLUSTER_HEIGHT : traceMode ? 40 : BASE_CARD_HEIGHT;
+    const rowH = traceMode ? 32 : COL_ROW_HEIGHT;
     const extraH =
       expanded && visibleColumns.length > 0
-        ? visibleColumns.length * COL_ROW_HEIGHT + (hiddenColumnsCount > 0 ? 24 : 10)
+        ? visibleColumns.length * rowH + (hiddenColumnsCount > 0 ? 24 : 10)
         : 0;
     const height = headerH + extraH;
-    const width = item.isCluster ? CLUSTER_WIDTH : CARD_WIDTH;
+    const width = item.isCluster ? CLUSTER_WIDTH : traceMode ? 266 : CARD_WIDTH;
 
     const columnPorts = new Map<string, ColumnPortLayout>();
     if (expanded) {
-      let rowY = BASE_CARD_HEIGHT + 4;
+      let rowY = headerH + 4;
       for (const col of visibleColumns) {
         columnPorts.set(col.name.toLowerCase(), {
           name: col.name,
@@ -1015,10 +1083,10 @@ export function computeLayout(
           isPk: col.is_pk,
           isFk: col.is_fk,
           topY: rowY,
-          y: rowY + COL_ROW_HEIGHT / 2,
-          rowHeight: COL_ROW_HEIGHT,
+          y: rowY + rowH / 2,
+          rowHeight: rowH,
         });
-        rowY += COL_ROW_HEIGHT;
+        rowY += rowH;
       }
     }
 
@@ -1031,10 +1099,12 @@ export function computeLayout(
       rank: 0,
       schemaGroup: item.schemaGroup,
       expanded,
+      traceMode,
       isGroupNode: item.isGroupNode,
       isCluster: item.isCluster,
       clusterKey: item.clusterKey,
       clusterCount: item.clusterCount,
+      clusterMembers: item.clusterMembers,
       clusterSummary: item.clusterSummary,
       clusterAccent: item.clusterAccent,
       objectClass: item.objectClass,
@@ -1052,7 +1122,7 @@ export function computeLayout(
 
   // Track edge reversal & waypoints cleanly across both Flat and 2-Level Compound layouts
   const reversedEdgeKeys = new Set<string>();
-  const edgeWaypoints = new Map<string, { x: number; y: number }[]>();
+  const edgeWaypoints = new Map<string, Waypoint[]>();
   const groups: LayoutGroup[] = [];
 
   if (!activeGrouping) {
@@ -1062,12 +1132,12 @@ export function computeLayout(
     const RANK_GAP =
       direction === "LR"
         ? totalActive <= 30
-          ? 96
+          ? 68
           : totalActive <= 100
             ? 78
             : 64
         : totalActive <= 30
-          ? 84
+          ? 50
           : 66;
 
     const boxes: BoxSpec[] = layoutNodes.map((ln) => {
@@ -1091,7 +1161,8 @@ export function computeLayout(
         margin: PAD_MARGIN,
         nodeGap: NODE_GAP,
         groupGap: 0,
-        rankGap: RANK_GAP,
+        rankGap: traceMode && direction === "LR" ? 128 : RANK_GAP,
+        traceMode,
         subColGap: 32,
         compGapX: 64,
         compGapY: 56,
@@ -1114,7 +1185,7 @@ export function computeLayout(
     for (const [ek, chain] of flatRes.edgeDummyChain.entries()) {
       const pts = chain
         .map((did) => flatRes.dummyPos.get(did))
-        .filter((p): p is { x: number; y: number } => !!p);
+        .filter((p): p is Waypoint => !!p);
       if (pts.length > 0) edgeWaypoints.set(ek, pts);
     }
   } else {
@@ -1319,8 +1390,8 @@ export function computeLayout(
       for (const [ek, chain] of grpData.res.edgeDummyChain.entries()) {
         const pts = chain
           .map((did) => grpData.res.dummyPos.get(did))
-          .filter((p): p is { x: number; y: number } => !!p)
-          .map((p) => ({ x: originX + p.x, y: originY + p.y }));
+          .filter((p): p is Waypoint => !!p)
+          .map((p) => ({ x: originX + p.x, y: originY + p.y, span: p.span }));
         if (pts.length > 0) edgeWaypoints.set(ek, pts);
       }
 
@@ -1353,7 +1424,7 @@ export function computeLayout(
       const rawPts = chain
         ? chain
             .map((did) => macroRes.dummyPos.get(did))
-            .filter((p): p is { x: number; y: number } => !!p)
+            .filter((p): p is Waypoint => !!p)
         : [];
       const total = list.length;
       list.forEach((edge, idx) => {
@@ -1364,7 +1435,7 @@ export function computeLayout(
           edgeWaypoints.set(
             ek,
             rawPts.map((p) =>
-              direction === "LR" ? { x: p.x, y: p.y + offset } : { x: p.x + offset, y: p.y },
+              direction === "LR" ? { ...p, y: p.y + offset } : { ...p, x: p.x + offset },
             ),
           );
         }
@@ -1380,8 +1451,13 @@ export function computeLayout(
     const weight = edgeWeights.get(`${e.source}\0${e.target}\0${e.kind}`) ?? 1;
     const waypoints = edgeWaypoints.get(`${e.source}\0${e.target}`);
 
-    const srcAnchorY = src.isCluster ? src.height / 2 : BASE_CARD_HEIGHT / 2;
-    const tgtAnchorY = tgt.isCluster ? tgt.height / 2 : BASE_CARD_HEIGHT / 2;
+    const mapping = traceMode && e.column_lineage?.length === 1 ? e.column_lineage[0] : null;
+    const srcAnchorY = mapping
+      ? src.columnPorts.get(mapping.source_column.toLowerCase())?.y ?? src.height / 2
+      : src.isCluster ? src.height / 2 : BASE_CARD_HEIGHT / 2;
+    const tgtAnchorY = mapping
+      ? tgt.columnPorts.get(mapping.target_column.toLowerCase())?.y ?? tgt.height / 2
+      : tgt.isCluster ? tgt.height / 2 : BASE_CARD_HEIGHT / 2;
 
     let sx: number;
     let sy: number;
@@ -1408,7 +1484,7 @@ export function computeLayout(
       sy = src.y + src.height;
       tx = tgt.x + tgt.width / 2;
       ty = tgt.y;
-      const dy = Math.max(42, Math.abs(ty - sy) * 0.48);
+      const dy = Math.max(22, Math.abs(ty - sy) * 0.48);
       const arcOffset = reversed ? -48 : 0;
       cp1x = sx + arcOffset;
       cp1y = sy + (reversed ? -dy : dy);
@@ -1435,7 +1511,8 @@ export function computeLayout(
       targetNode: tgt,
       reversed,
       weight,
-      waypoints: waypoints && waypoints.length > 0 ? waypoints : undefined,
+      waypoints,
+      curves: waypoints?.length && !reversed ? routeVia(direction, sx, sy, tx, ty, waypoints) : undefined,
       sx,
       sy,
       tx,
@@ -1493,4 +1570,20 @@ export function computeLayout(
     spatialIndex,
     spatialCellSize: SPATIAL_CELL_SIZE,
   };
+}
+
+/** Compare actual layouts for small diagrams once on entry. Prefer horizontal
+ * flow on ties, and skip the extra layout pass for large grouped graphs. */
+export function preferredDirection(
+  nodes: GraphNode[], edges: GraphEdge[], width: number, height: number, expanded = false,
+): LayoutDirection {
+  if (nodes.length > 48 || nodes.length < 3 || !edges.length) return "LR";
+  function fit(direction: LayoutDirection) {
+    const layout = computeLayout(nodes, edges, {
+      direction, groupBySchema: false, groupBy: "none", collapsedSchemas: new Set(),
+      traceMode: expanded, expandedNodes: expanded ? new Set(nodes.map(n => n.id)) : new Set(),
+    });
+    return Math.min(Math.max(300, width - 48) / layout.width, Math.max(260, height - 96) / layout.height, 1.15);
+  }
+  return fit("TB") > 1.1 * fit("LR") ? "TB" : "LR";
 }

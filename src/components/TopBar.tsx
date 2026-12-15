@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
+  Check,
   ChevronDown,
   Code2,
   Download,
@@ -8,439 +8,351 @@ import {
   FileJson,
   FileText,
   FolderOpen,
-  GitBranch,
+  GitCompareArrows,
   Grid3X3,
-  Image as ImageIcon,
-  Layers,
-  Maximize,
-  Minimize,
-  Moon,
+  Image,
+  LayoutDashboard,
+  Maximize2,
+  Minimize2,
   Network,
+  Save,
   Search,
-  Sparkles,
-  Sun,
   Trash2,
   Undo2,
-  X,
 } from "lucide-react";
 import type { ViewPreset } from "../lib/presets";
-import type { Dialect, GroupByMode, ViewMode } from "../types/graph";
+import { DIALECT_OPTIONS, type Dialect, type ViewMode } from "../types/graph";
+import { Brand, ThemeButton } from "./Primitives";
 
-interface TopBarProps {
-  hasGraph: boolean;
-  graphSource?: string;
+interface Props {
+  graphSource: string;
+  structureOnly: boolean;
   dialect: Dialect;
   onDialectChange?: (dialect: Dialect) => void;
   isDark: boolean;
   onToggleTheme: () => void;
   zenMode: boolean;
   onToggleZenMode: () => void;
-  viewMode?: ViewMode;
-  onViewModeChange?: (mode: ViewMode) => void;
-  presets?: ViewPreset[];
-  onApplyPreset?: (preset: ViewPreset) => void;
-  groupBy?: GroupByMode;
-  onGroupByChange?: (mode: GroupByMode) => void;
-  groupBySchema: boolean;
-  onToggleGroupBySchema: () => void;
-  focusCount: number;
-  onClearFocus: () => void;
+  viewMode: ViewMode;
+  onViewModeChange: (mode: ViewMode) => void;
+  presets: ViewPreset[];
+  onApplyPreset: (preset: ViewPreset) => void;
   droppedCount: number;
   canUndo: boolean;
-  onUndo?: () => void;
+  onUndo: () => void;
   onOpenFile?: () => void;
   onOpenFolder?: () => void;
   onOpenPaste?: () => void;
   onOpenSearch: () => void;
   onOpenDropModal: () => void;
-  onExportHtml?: () => void;
+  onCompare: () => void;
+  onExportHtml?: (limited: boolean) => void;
   onExportMermaid: () => void;
   onExportSvg: () => void;
   onExportPng: () => void;
-  onExportJson: () => void;
+  onExportJson: (limited: boolean) => void;
+  onSaveWorkspace?: () => void;
   onBackHome?: () => void;
-  readOnly?: boolean;
 }
 
-export const DIALECT_OPTIONS: { value: Dialect; label: string }[] = [
-  { value: "auto", label: "Auto Detect" },
-  { value: "denodo", label: "Denodo VQL" },
-  { value: "dbt", label: "dbt" },
-  { value: "postgres", label: "PostgreSQL" },
-  { value: "snowflake", label: "Snowflake" },
-  { value: "redshift", label: "Redshift" },
-  { value: "bigquery", label: "BigQuery" },
-  { value: "duckdb", label: "DuckDB" },
-  { value: "spark", label: "Spark / Databricks" },
-  { value: "clickhouse", label: "ClickHouse" },
-  { value: "trino", label: "Trino / Presto" },
-  { value: "mysql", label: "MySQL" },
-  { value: "tsql", label: "T-SQL" },
-  { value: "oracle", label: "Oracle" },
-  { value: "sqlite", label: "SQLite" },
-  { value: "ansi", label: "ANSI SQL" },
-];
+const views = {
+  graph: { icon: Network, label: "Graph" },
+  matrix: { icon: Grid3X3, label: "Matrix" },
+  coupling: { icon: LayoutDashboard, label: "Coupling" },
+};
 
-export const TopBar: React.FC<TopBarProps> = ({
-  hasGraph,
-  graphSource,
-  dialect,
-  onDialectChange,
-  isDark,
-  onToggleTheme,
-  zenMode,
-  onToggleZenMode,
-  viewMode = "graph",
-  onViewModeChange,
-  presets,
-  onApplyPreset,
-  focusCount,
-  onClearFocus,
-  droppedCount,
-  canUndo,
-  onUndo,
-  onOpenFile,
-  onOpenFolder,
-  onOpenPaste,
-  onOpenSearch,
-  onOpenDropModal,
-  onExportHtml,
-  onExportMermaid,
-  onExportSvg,
-  onExportPng,
-  onExportJson,
-  onBackHome,
-  readOnly = false,
-}) => {
-  const [exportOpen, setExportOpen] = useState(false);
-  const [viewsOpen, setViewsOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const viewsMenuRef = useRef<HTMLDivElement>(null);
+type Menu = "file" | "views" | "export";
 
+export function TopBar(p: Props) {
+  const [limited, setLimited] = useState(p.structureOnly);
+  const [open, setOpen] = useState<Menu | null>(null);
+  const ref = useRef<HTMLElement>(null);
+  const toggle = (key: Menu) => setOpen((prev) => (prev === key ? null : key));
+  const run = (action: () => void) => () => {
+    ref.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+    setOpen(null);
+    action();
+  };
   useEffect(() => {
-    const close = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setExportOpen(false);
-      }
-      if (viewsMenuRef.current && !viewsMenuRef.current.contains(e.target as Node)) {
-        setViewsOpen(false);
-      }
+    if (!open) return;
+    function close(e: Event) {
+      if (e.target instanceof Element && !ref.current?.querySelector(".menu-open")?.contains(e.target))
+        setOpen(null);
+    }
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("focusin", close);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("focusin", close);
     };
-    window.addEventListener("mousedown", close);
-    return () => window.removeEventListener("mousedown", close);
-  }, []);
+  }, [open]);
+  const Active = views[p.viewMode].icon;
+  const dialect = DIALECT_OPTIONS.find((d) => d.value === p.dialect)?.label || p.dialect;
 
   return (
-    <header className="h-12 shrink-0 px-3 border-b border-[var(--df-border)] bg-[var(--df-surface)] flex items-center justify-between gap-2 select-none">
-      {/* Brand + Source Path */}
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header
+      className="topbar"
+      ref={ref}
+      onKeyDown={(e) => {
+        if (!open || e.key !== "Escape") return;
+        e.preventDefault();
+        ref.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+        setOpen(null);
+      }}
+    >
+      <h1 className="sr-only">
+        {p.graphSource} · DataFlow {views[p.viewMode].label}
+      </h1>
+      <Brand onHome={p.onBackHome} />
+      <div className={"menu-wrap source-wrap " + (open === "file" ? "menu-open" : "")}>
         <button
-          type="button"
-          onClick={onBackHome}
-          disabled={!onBackHome}
-          className="inline-flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-[var(--df-surface-2)] transition-colors disabled:pointer-events-none"
+          className="file-trigger"
+          onClick={() => toggle("file")}
+          aria-expanded={open === "file"}
+          title={p.graphSource}
+          aria-label={"Source options for " + p.graphSource}
         >
-          <span className="w-6 h-6 rounded-lg bg-[var(--df-accent)] text-white flex items-center justify-center shadow-sm">
-            <GitBranch className="w-3.5 h-3.5" />
+          <span>
+            <b>{p.graphSource}</b>
+            <small>
+              {dialect}
+              {!p.onOpenFile && " · Offline viewer"}
+            </small>
           </span>
-          <span className="text-sm font-bold tracking-tight text-[var(--df-text)]">DataFlow</span>
+          <ChevronDown />
         </button>
-
-        {graphSource && (
-          <span
-            title={graphSource}
-            className="hidden lg:inline-block max-w-xs truncate px-2 py-0.5 rounded-md bg-[var(--df-surface-2)] border border-[var(--df-border)] text-[11px] font-mono text-[var(--df-text-muted)]"
-          >
-            {graphSource}
-          </span>
-        )}
-
-        {hasGraph && focusCount > 0 && (
-          <button
-            type="button"
-            onClick={onClearFocus}
-            title="Clear focus subgraph"
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--df-accent-soft)] text-[var(--df-accent)] text-[11px] font-semibold"
-          >
-            <span>Focus ({focusCount})</span>
-            <X className="w-3 h-3" />
-          </button>
-        )}
-      </div>
-
-      {/* Center Actions: File / Folder / Paste / Search */}
-      <div className="flex items-center gap-1.5">
-        {!readOnly && (
-          <>
-            {onDialectChange && (
-              <select
-                aria-label="Dialect"
-                value={dialect}
-                onChange={(e) => onDialectChange(e.target.value as Dialect)}
-                className="h-8 px-2 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface-2)] text-xs font-medium text-[var(--df-text)] outline-none focus:border-[var(--df-accent)]"
-              >
-                {DIALECT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            {onOpenFile && (
-              <button
-                type="button"
-                onClick={onOpenFile}
-                className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-xs font-medium text-[var(--df-text)]"
-              >
-                <FileCode2 className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-                <span className="hidden md:inline">File</span>
-              </button>
-            )}
-
-            {onOpenFolder && (
-              <button
-                type="button"
-                onClick={onOpenFolder}
-                className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-xs font-medium text-[var(--df-text)]"
-              >
-                <FolderOpen className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-                <span className="hidden md:inline">Folder</span>
-              </button>
-            )}
-
-            {onOpenPaste && (
-              <button
-                type="button"
-                onClick={onOpenPaste}
-                className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-xs font-medium text-[var(--df-text)]"
-              >
-                <Code2 className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-                <span className="hidden sm:inline">Paste</span>
-              </button>
-            )}
-          </>
-        )}
-
-        {hasGraph && (
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            className="h-8 px-2.5 inline-flex items-center gap-2 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface-2)] hover:border-[var(--df-accent)] text-xs text-[var(--df-text-muted)]"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Search</span>
-            <kbd className="hidden md:inline px-1.5 py-0.5 text-[10px] rounded bg-[var(--df-surface)] border border-[var(--df-border)] font-mono">
-              ⌘K
-            </kbd>
-          </button>
-        )}
-      </div>
-
-      {/* Right Tools: View Switcher / Views / Zen / Undo / DROP / Export / Theme */}
-      <div className="flex items-center gap-1.5">
-        {hasGraph && (
-          <>
-            {onViewModeChange && (
-              <div
-                role="tablist"
-                aria-label="Workspace view mode"
-                className="inline-flex items-center p-0.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface-2)]"
-              >
-                {(
-                  [
-                    { id: "graph" as ViewMode, label: "Graph", Icon: Network },
-                    { id: "matrix" as ViewMode, label: "Matrix", Icon: Grid3X3 },
-                    { id: "coupling" as ViewMode, label: "Coupling", Icon: AlertTriangle },
-                  ] as const
-                ).map(({ id, label, Icon }) => {
-                  const active = viewMode === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => onViewModeChange(id)}
-                      className={`h-7 px-2 inline-flex items-center gap-1 rounded-md text-xs font-medium transition-colors ${
-                        active
-                          ? "bg-[var(--df-surface)] text-[var(--df-text)] shadow-xs"
-                          : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span className="hidden md:inline">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {presets && presets.length > 0 && onApplyPreset && (
-              <div className="relative" ref={viewsMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setViewsOpen((v) => !v)}
-                  title="Saved architectural views & lenses"
-                  className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-xs font-medium text-[var(--df-text)]"
+        {open === "file" && (
+          <div className="df-menu source-menu">
+            <b>{p.graphSource}</b>
+            {p.onDialectChange ? (
+              <label>
+                Dialect
+                <select
+                  className="control"
+                  value={p.dialect}
+                  onChange={(e) => {
+                    setOpen(null);
+                    p.onDialectChange?.(e.target.value as Dialect);
+                  }}
                 >
-                  <Layers className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-                  <span className="hidden lg:inline">Views</span>
-                  <ChevronDown className="w-3 h-3 opacity-70" />
-                </button>
-                {viewsOpen && (
-                  <div className="absolute right-0 mt-1.5 w-72 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] shadow-xl py-1.5 z-50 text-xs">
-                    <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--df-text-subtle)]">
-                      Saved View Presets
-                    </div>
-                    {presets.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setViewsOpen(false);
-                          onApplyPreset(preset);
-                        }}
-                        className="w-full px-3 py-2 text-left hover:bg-[var(--df-surface-2)] transition-colors"
-                      >
-                        <div className="font-semibold text-[var(--df-text)]">{preset.label}</div>
-                        <div className="text-[11px] text-[var(--df-text-subtle)] leading-snug mt-0.5">
-                          {preset.description}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                  {DIALECT_OPTIONS.map((d) => (
+                    <option key={d.value} value={d.value}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p>{dialect} · Saved snapshot</p>
             )}
-
-            <button
-              type="button"
-              onClick={onToggleZenMode}
-              title="Toggle Zen canvas mode (Ctrl+\)"
-              className={`h-8 w-8 inline-flex items-center justify-center rounded-lg border transition-colors ${
-                zenMode
-                  ? "border-[var(--df-accent)] bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-                  : "border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
-              }`}
-            >
-              {zenMode ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
-            </button>
-
-            {canUndo && onUndo && (
-              <button
-                type="button"
-                onClick={onUndo}
-                title="Undo last graph edit"
-                className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
+            {p.onOpenFile && (
+              <button onClick={run(p.onOpenFile)}>
+                <FileCode2 /> Open file <kbd>Ctrl O</kbd>
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={onOpenDropModal}
-              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                droppedCount > 0
-                  ? "border-rose-500/40 bg-rose-500/10 text-rose-500"
-                  : "border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-              }`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">DROP</span>
-              {droppedCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
-                  {droppedCount}
-                </span>
-              )}
-            </button>
-
-            <div className="relative" ref={menuRef}>
-              <button
-                type="button"
-                onClick={() => setExportOpen((v) => !v)}
-                className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--df-accent)] text-white text-xs font-medium shadow-sm hover:opacity-95"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Export</span>
-                <ChevronDown className="w-3 h-3 opacity-80" />
+            {p.onOpenFolder && (
+              <button onClick={run(p.onOpenFolder)}>
+                <FolderOpen /> Open folder
               </button>
-
-              {exportOpen && (
-                <div className="absolute right-0 mt-1.5 w-48 rounded-xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] shadow-xl py-1 z-50 text-xs">
-                  {onExportHtml && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setExportOpen(false);
-                        onExportHtml();
-                      }}
-                      className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[var(--df-accent)]" />
-                      <span>Standalone HTML</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportOpen(false);
-                      onExportSvg();
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>Vector SVG</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportOpen(false);
-                      onExportPng();
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-sky-500" />
-                    <span>HiDPI 2× PNG</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportOpen(false);
-                      onExportMermaid();
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-amber-500" />
-                    <span>Mermaid Flowchart</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportOpen(false);
-                      onExportJson();
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-[var(--df-surface-2)] text-[var(--df-text)]"
-                  >
-                    <FileJson className="w-3.5 h-3.5 text-violet-500" />
-                    <span>Schema v2.1 JSON</span>
-                  </button>
-                </div>
+            )}
+            {p.onOpenPaste && (
+              <button onClick={run(p.onOpenPaste)}>
+                <Code2 /> Paste SQL / VQL
+              </button>
+            )}
+            {p.onSaveWorkspace && (
+              <button title="Includes SQL and metadata in local storage" onClick={run(p.onSaveWorkspace)}>
+                <Save /> Save workspace locally
+              </button>
+            )}
+            <hr />
+            <button onClick={run(p.onToggleZenMode)}>
+              {p.zenMode ? (
+                <>
+                  <Minimize2 /> Show panels
+                </>
+              ) : (
+                <>
+                  <Maximize2 /> Hide panels
+                </>
               )}
-            </div>
-          </>
+              <kbd>Ctrl \</kbd>
+            </button>
+            {!p.droppedCount && (
+              <button onClick={run(p.onOpenDropModal)}>
+                <Trash2 /> Review DROP script
+              </button>
+            )}
+          </div>
         )}
-
+      </div>
+      <button
+        type="button"
+        className="quick-search"
+        onClick={p.onOpenSearch}
+        aria-label="Search lineage"
+        title="Search lineage (Ctrl K)"
+      >
+        <Search />
+        <span className="search-prompt">Search objects, columns or SQL</span>
+        <span className="search-short">
+          Search<span> lineage</span>
+        </span>
+        <kbd>{navigator.platform.startsWith("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
+      </button>
+      <div className="top-actions edit-actions">
+        {p.zenMode && (
+          <button className="btn icon" title="Show panels" onClick={p.onToggleZenMode}>
+            <Minimize2 />
+          </button>
+        )}
+        {p.canUndo && (
+          <button className="btn icon ghost" title="Undo last DROP mark" onClick={p.onUndo}>
+            <Undo2 />
+          </button>
+        )}
+        {p.droppedCount > 0 && (
+          <button
+            className="btn danger"
+            title="Review DROP script"
+            aria-label={"Review DROP script, " + p.droppedCount + " marked"}
+            onClick={p.onOpenDropModal}
+          >
+            <Trash2 />
+            <span>DROP</span> {p.droppedCount}
+          </button>
+        )}
+      </div>
+      <div className="top-actions view-actions">
+        <div className={"menu-wrap " + (open === "views" ? "menu-open" : "")}>
+          <button
+            className="btn ghost"
+            title="Saved architectural views & lenses"
+            onClick={() => toggle("views")}
+            aria-label="Views"
+            aria-expanded={open === "views"}
+          >
+            <Active />
+            <span>{views[p.viewMode].label}</span>
+            <ChevronDown />
+          </button>
+          {open === "views" && (
+            <div className="df-menu views-menu">
+              <p>Views</p>
+              {(Object.keys(views) as ViewMode[]).map((key) => {
+                const Icon = views[key].icon;
+                return (
+                  <button key={key} onClick={run(() => p.onViewModeChange(key))}>
+                    <Icon /> {views[key].label}
+                    {p.viewMode === key && <Check className="ml-auto" />}
+                  </button>
+                );
+              })}
+              <hr />
+              <p>Graph presets</p>
+              {p.presets
+                .filter((preset) => preset.viewMode === "graph")
+                .map((preset) => (
+                  <button
+                    key={preset.id}
+                    onClick={run(() => p.onApplyPreset(preset))}
+                    title={preset.description}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              <hr />
+              {p.onSaveWorkspace && (
+                <button
+                  title="Stores this graph and its SQL in local storage"
+                  onClick={run(p.onSaveWorkspace)}
+                >
+                  <Save /> Save workspace locally
+                </button>
+              )}
+              <button onClick={run(p.onToggleZenMode)}>
+                {p.zenMode ? (
+                  <>
+                    <Minimize2 /> Show panels
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 /> Hide panels
+                  </>
+                )}
+                <kbd>Ctrl \</kbd>
+              </button>
+            </div>
+          )}
+        </div>
         <button
           type="button"
-          onClick={onToggleTheme}
-          title={isDark ? "Switch to light theme" : "Switch to dark theme"}
-          className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[var(--df-border-strong)] bg-[var(--df-surface)] hover:bg-[var(--df-surface-2)] text-[var(--df-text-muted)]"
+          className="btn ghost"
+          title="Compare snapshots"
+          aria-label="Compare snapshots"
+          onClick={p.onCompare}
         >
-          {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+          <GitCompareArrows />
+          <span>Compare</span>
         </button>
+        <div className={"menu-wrap " + (open === "export" ? "menu-open" : "")}>
+          <button
+            type="button"
+            className="btn primary"
+            aria-expanded={open === "export"}
+            aria-label="Export"
+            onClick={() => toggle("export")}
+          >
+            <Download />
+            <span>Export</span>
+            <ChevronDown />
+          </button>
+          {open === "export" && (
+            <div className="df-menu export-menu">
+              {p.viewMode === "graph" && (
+                <>
+                  <p>Current diagram</p>
+                  <button onClick={run(p.onExportSvg)}>
+                    <FileCode2 /> Vector SVG
+                  </button>
+                  <button onClick={run(p.onExportPng)}>
+                    <Image /> PNG image · up to 2×
+                  </button>
+                  <hr />
+                </>
+              )}
+              <p>Full graph</p>
+              <button onClick={run(p.onExportMermaid)}>
+                <FileText /> Mermaid
+              </button>
+              {p.onExportHtml && (
+                <button onClick={run(() => p.onExportHtml?.(limited))}>
+                  <FileCode2 /> Standalone HTML
+                </button>
+              )}
+              <button onClick={run(() => p.onExportJson(limited))}>
+                <FileJson /> Graph JSON
+              </button>
+              <hr />
+              <label className="share-scope">
+                Structure only
+                <input
+                  type="checkbox"
+                  disabled={p.structureOnly}
+                  checked={limited}
+                  onChange={(e) => setLimited(e.target.checked)}
+                />
+              </label>
+              <small>
+                {limited
+                  ? "Omits definitions and descriptive metadata from HTML and JSON. All object and column names remain visible."
+                  : "HTML and JSON include stored SQL and metadata, even for hidden objects."}
+              </small>
+            </div>
+          )}
+        </div>
       </div>
+      <ThemeButton isDark={p.isDark} onToggleTheme={p.onToggleTheme} />
     </header>
   );
-};
+}

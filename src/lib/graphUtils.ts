@@ -359,8 +359,15 @@ function classifyTextTokens(raw: string): string | null {
   return null;
 }
 
+function metadataText(node: GraphNode, key: string): string {
+  const value = node.metadata?.[key];
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && "name" in value && typeof value.name === "string") return value.name;
+  return "";
+}
+
 export function getNodeMaterialization(node: GraphNode): string {
-  const metaMat = String(node.metadata?.materialized ?? "")
+  const metaMat = metadataText(node, "materialized")
     .trim()
     .toLowerCase();
   if (metaMat) return metaMat;
@@ -373,10 +380,10 @@ export function getNodeMaterialization(node: GraphNode): string {
 }
 
 export function getNodeObjectClass(node: GraphNode): string {
-  const metaLayer = String(node.metadata?.layer ?? "")
+  const metaLayer = metadataText(node, "layer")
     .trim()
     .toLowerCase();
-  if (metaLayer && OBJECT_CLASS_META[metaLayer]) return metaLayer;
+  if (metaLayer && Object.prototype.hasOwnProperty.call(OBJECT_CLASS_META, metaLayer)) return metaLayer;
 
   if (node.type === "dbt_source") return "source";
   if (node.type === "dbt_seed") return "seed";
@@ -442,19 +449,19 @@ export function getNodeDatabase(node: GraphNode): string {
 }
 
 export function getNodeOwner(node: GraphNode): string {
-  return String(node.metadata?.owner ?? "").trim();
+  return metadataText(node, "owner").trim();
 }
 
 export function getNodeGroup(node: GraphNode): string {
-  return String(node.metadata?.group ?? "").trim();
+  return metadataText(node, "group").trim();
 }
 
 export function getNodePackage(node: GraphNode): string {
-  return String(node.metadata?.package ?? "").trim();
+  return metadataText(node, "package").trim();
 }
 
 export function getNodeAccess(node: GraphNode): string {
-  return String(node.metadata?.access ?? "").trim().toLowerCase();
+  return metadataText(node, "access").trim().toLowerCase();
 }
 
 export function getNodeFolderAtDepth(node: GraphNode, depth: FolderDepth = 0): string {
@@ -467,7 +474,7 @@ export function getNodeFolderAtDepth(node: GraphNode, depth: FolderDepth = 0): s
     return cleaned;
   }
   if (node.type === "dbt_source") {
-    return String(node.metadata?.source_name ?? node.schema ?? "") || "sources";
+    return metadataText(node, "source_name") || node.schema || "sources";
   }
   if (node.type === "dbt_seed") return "seeds";
   if (node.type === "dbt_snapshot") return "snapshots";
@@ -492,41 +499,33 @@ export function nodeClusterKey(
 }
 
 export function computeBlastRadiusMap(graph: DataFlowGraph): Map<string, number> {
-  const { down } = buildAdjacency(graph.nodes, graph.edges);
-  const memo = new Map<string, Set<string>>();
-
-  const collect = (id: string, stack: Set<string>): Set<string> => {
-    const cached = memo.get(id);
-    if (cached) return cached;
-    if (stack.has(id)) return new Set();
-    stack.add(id);
-    const reachable = new Set<string>();
-    for (const child of down.get(id) ?? []) {
-      reachable.add(child);
-      for (const desc of collect(child, stack)) {
-        reachable.add(desc);
+  // Count each reachable object once, even on cycles and diamonds. Index the
+  // graph once and reuse the queue so large runs don't allocate a set per node.
+  const index = new Map(graph.nodes.map((node, i) => [node.id, i]));
+  const children: number[][] = graph.nodes.map(() => []);
+  for (const edge of graph.edges) {
+    const source = index.get(edge.source);
+    const target = index.get(edge.target);
+    if (source !== undefined && target !== undefined) children[source].push(target);
+  }
+  const queue = new Uint32Array(index.size);
+  const seen = new Uint32Array(index.size);
+  const result = new Map<string, number>();
+  for (const [id, start] of index) {
+    const visit = start + 1;
+    seen[start] = visit;
+    queue[0] = start;
+    let tail = 1;
+    for (let head = 0; head < tail; head++) {
+      for (const next of children[queue[head]]) {
+        if (seen[next] === visit) continue;
+        seen[next] = visit;
+        queue[tail++] = next;
       }
     }
-    stack.delete(id);
-    // Cache only acyclic / completed subtrees
-    if (stack.size === 0) {
-      memo.set(id, reachable);
-    }
-    return reachable;
-  };
-
-  const counts = new Map<string, number>();
-  for (const n of graph.nodes) {
-    if (graph.stats.cycles.length > 0) {
-      // Safe exact BFS when cycles exist
-      counts.set(n.id, bfsLineage(down, n.id, null).size);
-    } else {
-      const r = collect(n.id, new Set());
-      memo.set(n.id, r);
-      counts.set(n.id, r.size);
-    }
+    result.set(id, tail - 1);
   }
-  return counts;
+  return result;
 }
 
 export function computeBridgedEdges(
@@ -620,12 +619,14 @@ export function computeBridgedEdges(
 export function getAdaptiveGraphDefaults(graph: DataFlowGraph): {
   showCtes: boolean;
   groupBy: GroupByMode;
+  folderDepth: FolderDepth;
   collapsedGroups: Set<string>;
 } {
   if (graph.nodes.length <= 60) {
     return {
       showCtes: true,
       groupBy: "none",
+      folderDepth: 0,
       collapsedGroups: new Set(),
     };
   }
@@ -648,15 +649,27 @@ export function getAdaptiveGraphDefaults(graph: DataFlowGraph): {
   else if (schemas.size >= 2) groupBy = "schema";
   else groupBy = "layer";
 
+  // Prefer a legible overview over dozens of leaf folders. Retain enough
+  // buckets to identify distinct areas and allow a drill into each.
+  let folderDepth: FolderDepth = 0;
+  if (groupBy === "folder" && folders.size > 24) {
+    for (const depth of [2, 1] as const) {
+      const count = new Set(graph.nodes.map(n => nodeClusterKey(n, "folder", depth)).filter(Boolean)).size;
+      if (count < 3 || count >= folders.size) continue;
+      folderDepth = depth;
+      if (count <= 24) break;
+    }
+  }
   const collapsedGroups = new Set<string>();
   for (const n of graph.nodes) {
-    const key = nodeClusterKey(n, groupBy);
+    const key = nodeClusterKey(n, groupBy, folderDepth);
     if (key) collapsedGroups.add(key);
   }
 
   return {
     showCtes: false,
     groupBy,
+    folderDepth,
     collapsedGroups,
   };
 }
@@ -750,142 +763,105 @@ export function pathsBetween(
   };
 }
 
+export function columnKey(id: string, name: string): string {
+  return JSON.stringify([id, name.toLowerCase()]);
+}
+
 export function traceColumnLineage(
   graph: DataFlowGraph,
   nodeId: string,
   columnName: string,
 ): ColumnTraceResult {
-  const targetCol = columnName.trim();
-  if (!targetCol) {
-    return { origin: [nodeId, columnName], nodes: [[nodeId, columnName]], edges: [] };
+  const names = new Map<string, string>();
+  for (const node of graph.nodes) {
+    for (const column of node.columns ?? []) names.set(columnKey(node.id, column.name), column.name);
   }
-  const pairKey = (nid: string, col: string) => `${nid}\0${col.toLowerCase()}`;
-  const canonicalCol = (nid: string, col: string): string => {
-    const n = graph.nodes.find((x) => x.id === nid);
-    const match = n?.columns?.find((c) => c.name.toLowerCase() === col.toLowerCase());
-    return match ? match.name : col;
-  };
-
-  const originCol = canonicalCol(nodeId, targetCol);
-  const visitedNodes = new Map<string, [string, string]>();
-  visitedNodes.set(pairKey(nodeId, originCol), [nodeId, originCol]);
-
-  const edgeKeys = new Set<string>();
-  const collectedEdges: ColumnLineageEdge[] = [];
-
-  const recordEdge = (e: ColumnLineageEdge) => {
-    const ek = `${e.source}\0${e.source_column.toLowerCase()}\0${e.target}\0${e.target_column.toLowerCase()}\0${e.transform}`;
-    if (!edgeKeys.has(ek)) {
-      edgeKeys.add(ek);
-      collectedEdges.push(e);
+  const canonical = (id: string, name: string) => names.get(columnKey(id, name)) ?? name;
+  const origin: [string, string] = [nodeId, canonical(nodeId, columnName.trim() || columnName)];
+  const start = columnKey(...origin);
+  const nodes = new Map([[start, origin]]);
+  const mappings = new Map<string, ColumnLineageEdge>();
+  const up = new Map<string, ColumnLineageEdge[]>();
+  const down = new Map<string, ColumnLineageEdge[]>();
+  for (const { source, target, column_lineage } of graph.edges) {
+    for (const { source_column, target_column, transform } of column_lineage ?? []) {
+      if (!source_column || !target_column) continue;
+      const edge = {
+        source, target, transform: transform || "unknown",
+        source_column: canonical(source, source_column),
+        target_column: canonical(target, target_column),
+      };
+      const from = columnKey(source, source_column);
+      const to = columnKey(target, target_column);
+      if (!up.has(to)) up.set(to, []);
+      if (!down.has(from)) down.set(from, []);
+      up.get(to)!.push(edge);
+      down.get(from)!.push(edge);
     }
-  };
-
-  // Backward trace (upstream origins)
-  const upSeen = new Set<string>([pairKey(nodeId, originCol)]);
-  const upQueue: [string, string][] = [[nodeId, originCol]];
-  while (upQueue.length > 0) {
-    const [curNode, curCol] = upQueue.shift()!;
-    const curLow = curCol.toLowerCase();
-    for (const e of graph.edges) {
-      if (e.target !== curNode) continue;
-      for (const m of e.column_lineage ?? []) {
-        if (m.target_column.toLowerCase() !== curLow) continue;
-        const srcCol = canonicalCol(e.source, m.source_column);
-        const pk = pairKey(e.source, srcCol);
-        visitedNodes.set(pk, [e.source, srcCol]);
-        recordEdge({
-          source: e.source,
-          source_column: srcCol,
-          target: e.target,
-          target_column: canonicalCol(e.target, m.target_column),
-          transform: m.transform || "direct",
-        });
-        if (!upSeen.has(pk)) {
-          upSeen.add(pk);
-          upQueue.push([e.source, srcCol]);
-        }
+  }
+  // Two independent traversals. A sibling consumer of an upstream field is
+  // not downstream of this field. Never traverse an inferred object link.
+  for (const direction of [up, down]) {
+    const seen = new Set([start]);
+    for (const current of seen) {
+      for (const edge of direction.get(current) ?? []) {
+        const next: [string, string] = direction === up
+          ? [edge.source, edge.source_column]
+          : [edge.target, edge.target_column];
+        const key = columnKey(...next);
+        nodes.set(key, next);
+        mappings.set(JSON.stringify(edge), edge);
+        seen.add(key);
       }
     }
   }
-
-  // Forward trace (downstream impacts)
-  const downSeen = new Set<string>([pairKey(nodeId, originCol)]);
-  const downQueue: [string, string][] = [[nodeId, originCol]];
-  while (downQueue.length > 0) {
-    const [curNode, curCol] = downQueue.shift()!;
-    const curLow = curCol.toLowerCase();
-    for (const e of graph.edges) {
-      if (e.source !== curNode) continue;
-      for (const m of e.column_lineage ?? []) {
-        if (m.source_column.toLowerCase() !== curLow) continue;
-        const tgtCol = canonicalCol(e.target, m.target_column);
-        const pk = pairKey(e.target, tgtCol);
-        visitedNodes.set(pk, [e.target, tgtCol]);
-        recordEdge({
-          source: e.source,
-          source_column: canonicalCol(e.source, m.source_column),
-          target: e.target,
-          target_column: tgtCol,
-          transform: m.transform || "direct",
-        });
-        if (!downSeen.has(pk)) {
-          downSeen.add(pk);
-          downQueue.push([e.target, tgtCol]);
-        }
-      }
-    }
-  }
-
-  return {
-    origin: [nodeId, originCol],
-    nodes: [...visitedNodes.values()],
-    edges: collectedEdges,
-  };
+  return { origin, nodes: [...nodes.values()], edges: [...mappings.values()] };
 }
 
 export function findCycles(nodes: GraphNode[], edges: GraphEdge[]): string[][] {
+  // Iterative Tarjan traversal also handles long chains in imported snapshots.
   const { down } = buildAdjacency(nodes, edges);
-  let index = 0;
   const indices = new Map<string, number>();
-  const lowlink = new Map<string, number>();
+  const low = new Map<string, number>();
+  const active = new Set<string>();
   const stack: string[] = [];
-  const onStack = new Set<string>();
-  const sccs: string[][] = [];
-
-  const strongconnect = (v: string) => {
-    indices.set(v, index);
-    lowlink.set(v, index);
-    index++;
-    stack.push(v);
-    onStack.add(v);
-    for (const w of down.get(v) ?? []) {
-      if (!indices.has(w)) {
-        strongconnect(w);
-        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
-      } else if (onStack.has(w)) {
-        lowlink.set(v, Math.min(lowlink.get(v)!, indices.get(w)!));
-      }
-    }
-    if (lowlink.get(v) === indices.get(v)) {
-      const comp: string[] = [];
-      while (stack.length > 0) {
-        const w = stack.pop()!;
-        onStack.delete(w);
-        comp.push(w);
-        if (w === v) break;
-      }
-      if (comp.length > 1) {
-        comp.sort();
-        sccs.push(comp);
-      }
-    }
-  };
-
-  for (const id of [...down.keys()].sort()) {
-    if (!indices.has(id)) strongconnect(id);
+  const frames: { id: string; children: Iterator<string> }[] = [];
+  const cycles: string[][] = [];
+  function enter(id: string) {
+    low.set(id, indices.size);
+    indices.set(id, indices.size);
+    stack.push(id);
+    active.add(id);
+    frames.push({ id, children: down.get(id)!.values() });
   }
-  return sccs;
+  for (const root of [...down.keys()].sort()) {
+    if (indices.has(root)) continue;
+    enter(root);
+    while (frames.length) {
+      const { id, children } = frames[frames.length - 1];
+      const next = children.next();
+      if (!next.done) {
+        const child = next.value;
+        if (!indices.has(child)) enter(child);
+        else if (active.has(child)) low.set(id, Math.min(low.get(id)!, indices.get(child)!));
+        continue;
+      }
+      frames.pop();
+      const parent = frames[frames.length - 1]?.id;
+      if (parent !== undefined) low.set(parent, Math.min(low.get(parent)!, low.get(id)!));
+      if (low.get(id) === indices.get(id)) {
+        const component: string[] = [];
+        let child: string;
+        do {
+          child = stack.pop()!;
+          active.delete(child);
+          component.push(child);
+        } while (child !== id);
+        if (component.length > 1) cycles.push(component.sort());
+      }
+    }
+  }
+  return cycles;
 }
 
 export function computeGraphStats(nodes: GraphNode[], edges: GraphEdge[]): GraphStats {
@@ -920,6 +896,8 @@ export function computeGraphStats(nodes: GraphNode[], edges: GraphEdge[]): Graph
 }
 
 export function applyEditsToGraph(graph: DataFlowGraph, edits: EditState): DataFlowGraph {
+  // Marking an object for a script preview does not change the graph.
+  if (!edits.addedNodes.length && !edits.addedEdges.length && !edits.removedEdges.length) return graph;
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   for (const added of edits.addedNodes) {
     if (!nodeMap.has(added.id)) {
@@ -1250,24 +1228,28 @@ export function computeDropScript(
     topo.push(...remaining);
   }
 
-  const suffix = cascade && dialect !== "mysql" && dialect !== "tsql" ? " CASCADE" : "";
+  const suffix = cascade && ["postgres", "redshift", "duckdb"].includes(dialect) ? " CASCADE" : "";
   for (const id of topo.reverse()) {
     const node = nodeMap.get(id);
     if (!node) continue;
     let kw = "TABLE";
     if (node.type === "dbt_model") {
-      const mat = String(node.metadata?.materialized ?? "")
+      const mat = metadataText(node, "materialized")
         .trim()
         .toLowerCase();
       if (mat === "ephemeral") continue;
       if (mat === "table" || mat === "incremental") kw = "TABLE";
-      else if (mat === "materialized_view" && dialect !== "snowflake") kw = "MATERIALIZED VIEW";
+      else if (mat === "materialized_view") kw = "MATERIALIZED VIEW";
       else if (mat === "dynamic_table") kw = "DYNAMIC TABLE";
       else kw = "VIEW";
     } else if (node.type === "datasource") kw = "DATASOURCE";
     else if (node.type === "wrapper") kw = "WRAPPER";
-    else if (node.type === "materialized_view" && dialect !== "snowflake") kw = "MATERIALIZED VIEW";
+    else if (node.type === "materialized_view") kw = "MATERIALIZED VIEW";
     else if (node.type === "view" || node.type === "base_view") kw = "VIEW";
+    else if (!["table", "dbt_seed", "dbt_snapshot"].includes(node.type)) {
+      lines.push(`-- Skipped non-physical or unresolved object: ${node.full_name}`);
+      continue;
+    }
     lines.push(`DROP ${kw} IF EXISTS ${node.full_name}${suffix};`);
   }
 

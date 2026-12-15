@@ -4,7 +4,6 @@ import type {
   DataFlowGraph,
   FilterEdgeMode,
   FilterState,
-  FolderDepth,
   GroupByMode,
   ViewMode,
 } from "../types/graph";
@@ -51,7 +50,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     packages: [],
     accesses: [],
     selectorQuery: "",
-    folderDepth: 0 as FolderDepth,
+    folderDepth: adaptive.folderDepth,
     edgeMode: "strict" as FilterEdgeMode,
     colorLens: "layer" as ColorLens,
     database: "",
@@ -63,8 +62,8 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
   return [
     {
       id: "macro_schemas",
-      label: "Macro Schemas Overview",
-      description: "Cluster by database.schema colored cleanly by schema",
+      label: "Group by schema",
+      description: "Group and color objects by schema",
       viewMode: "graph",
       collapseAll: graph.nodes.length > 30,
       clearFocus: true,
@@ -77,7 +76,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     },
     {
       id: "layer_flow",
-      label: "Layer Flow (Macro)",
+      label: "Group by layer",
       description: "Collapsed architectural layers from ingestion to consumption",
       viewMode: "graph",
       collapseAll: graph.nodes.length > 40,
@@ -91,7 +90,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     },
     {
       id: "bridged_e2e",
-      label: "End-to-End Bridged Flow",
+      label: "Bridge hidden steps",
       description: "Hide intermediate transforms while bridging dashed transitive hops",
       viewMode: "graph",
       collapseAll: false,
@@ -107,7 +106,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     },
     {
       id: "blast_radius",
-      label: "Blast Radius Heatmap",
+      label: "Downstream impact",
       description: "Highlight high-impact downstream hubs across the warehouse",
       viewMode: "graph",
       collapseAll: false,
@@ -120,7 +119,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     },
     {
       id: "architecture_matrix",
-      label: "Architecture Matrix (All Levels)",
+      label: "Architecture matrix",
       description: "Row × Layer matrix showing every schema and layer on one screen",
       viewMode: "matrix",
       collapseAll: false,
@@ -128,7 +127,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     },
     {
       id: "coupling_audit",
-      label: "Coupling & Violations Audit",
+      label: "Coupling and review",
       description: "Inspect cross-schema dependencies, cycles, and layer-skipping violations",
       viewMode: "coupling",
       collapseAll: false,
@@ -136,7 +135,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     },
     {
       id: "reset_default",
-      label: "Reset Adaptive Default",
+      label: "Reset to default",
       description: "Restore default filters, scopes, and adaptive clustering",
       viewMode: "graph",
       collapseAll: adaptive.collapsedGroups.size > 0,

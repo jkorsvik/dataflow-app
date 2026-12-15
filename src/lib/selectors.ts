@@ -43,7 +43,9 @@ const KNOWN_SELECTOR_KEYS = new Set([
 export function isSelectorSyntax(query: string): boolean {
   const q = query.trim();
   if (!q) return false;
-  if (q.includes(":")) return true;
+  // Keep expressions like COUNT(*), SELECT * and casts available for code search.
+  if (/\b(?:select|insert|update|create|delete|alter|drop)\s/i.test(q) || /[();]|::/.test(q)) return false;
+  if (/(?:^|\s)[-+]?\w+:/.test(q)) return true;
   if (q.includes("*")) return true;
   if (/^[-+]/.test(q)) return true;
   if (/(^|\s)(\d*\+|\-\S+|\S+\+\d*)/.test(q)) return true;

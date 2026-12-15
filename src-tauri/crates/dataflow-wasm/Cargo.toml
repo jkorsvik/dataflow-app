@@ -1,6 +1,6 @@
 [package]
 name = "dataflow-wasm"
-version = "1.1.0"
+version = "1.2.0-rc.1"
 edition = "2021"
 description = "WebAssembly bridge for dataflow-core AST parsing and lineage queries"
 

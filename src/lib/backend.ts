@@ -1,6 +1,8 @@
+import { SOURCE_EXTENSIONS } from "./sources";
+import { downloadFile } from "./download";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { writeTextFile } from "@tauri-apps/plugin-fs";
+import { writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import type {
   ColumnTraceResult,
   DataFlowGraph,
@@ -127,11 +129,8 @@ export async function pathsBetweenRpc(
   return wasmPathsBetween(graph, startId, endId);
 }
 
-export async function pickAndParseSource(
-  dialect: Dialect = "auto",
-  directory = false,
-): Promise<DataFlowGraph | null> {
-  if (!isTauriRuntime()) return null;
+export async function pickSourcePaths(directory = false): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
   const selected = await open({
     directory,
     multiple: !directory,
@@ -140,29 +139,24 @@ export async function pickAndParseSource(
       : [
           {
             name: "DataFlow Sources",
-            extensions: [
-              "sql",
-              "vql",
-              "ddl",
-              "psql",
-              "pgdump",
-              "tsql",
-              "ora",
-              "sqlite",
-              "bq",
-              "duckdb",
-              "hql",
-              "ch",
-              "json",
-            ],
+            extensions: SOURCE_EXTENSIONS,
           },
         ],
   });
-  if (!selected) return null;
-  if (Array.isArray(selected)) {
-    return selected.length ? parsePaths(selected, dialect) : null;
-  }
-  return parsePath(selected, dialect);
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function savePngOutput(filename: string, blob: Blob): Promise<boolean> {
+  if (isTauriRuntime()) {
+    const path = await save({
+      defaultPath: filename,
+      filters: [{ name: "PNG image", extensions: ["png"] }],
+    });
+    if (!path) return false;
+    await writeFile(path, new Uint8Array(await blob.arrayBuffer()));
+  } else downloadFile(filename, blob);
+  return true;
 }
 
 export async function saveTextOutput(
@@ -180,21 +174,6 @@ export async function saveTextOutput(
     await writeTextFile(filePath, content);
     return true;
   }
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = defaultFilename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  downloadFile(defaultFilename, new Blob([content], { type: mime }));
   return true;
-}
-
-export function saveBlobOutput(defaultFilename: string, blob: Blob): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = defaultFilename;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }

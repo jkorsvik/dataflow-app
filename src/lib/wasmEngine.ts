@@ -28,29 +28,16 @@ const decoder = new TextDecoder();
 let instancePromise: Promise<WasmExports> | null = null;
 
 async function instantiateWasm(): Promise<WasmExports> {
-  const url = "/dataflow_wasm.wasm";
-  const imports = {};
-  let result: WebAssembly.WebAssemblyInstantiatedSource;
-  if (typeof WebAssembly.instantiateStreaming === "function") {
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(`Failed to fetch ${url}: HTTP ${resp.status}`);
-    }
-    const contentType = resp.headers.get("content-type") || "";
-    if (contentType.includes("application/wasm")) {
-      result = await WebAssembly.instantiateStreaming(resp, imports);
-    } else {
-      const bytes = await resp.arrayBuffer();
-      result = await WebAssembly.instantiate(bytes, imports);
-    }
-  } else {
-    const resp = await fetch(url);
-    if (!resp.ok) {
-      throw new Error(`Failed to fetch ${url}: HTTP ${resp.status}`);
-    }
-    const bytes = await resp.arrayBuffer();
-    result = await WebAssembly.instantiate(bytes, imports);
-  }
+  // Only the portable build supplies the WASM as an embedded data URL.
+  const url = import.meta.env.DATAFLOW_WASM_URL ?? "/dataflow_wasm.wasm";
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Failed to load the parsing engine (HTTP ${resp.status}).`);
+  const streaming =
+    typeof WebAssembly.instantiateStreaming === "function" &&
+    resp.headers.get("content-type")?.includes("application/wasm");
+  const result = streaming
+    ? await WebAssembly.instantiateStreaming(resp, {})
+    : await WebAssembly.instantiate(await resp.arrayBuffer(), {});
   return result.instance.exports as WasmExports;
 }
 

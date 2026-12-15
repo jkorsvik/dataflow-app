@@ -1,228 +1,224 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Filter, Search, X } from "lucide-react";
-import { searchNodes } from "../lib/fuzzy";
-import { getNodeDisplayMeta } from "../lib/graphUtils";
+import { quantity } from "../lib/format";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Braces, Columns3, CornerDownLeft, Filter, Search, X } from "lucide-react";
+import { searchCatalog, type CatalogMatch } from "../lib/fuzzy";
+import { getNodeOwner, NODE_TYPE_META } from "../lib/graphUtils";
 import { evaluateSelector, isSelectorSyntax } from "../lib/selectors";
-import type { DataFlowGraph, GraphNode } from "../types/graph";
+import type { DataFlowGraph } from "../types/graph";
+import { Dialog, ObjectIcon } from "./Primitives";
 
-interface SearchPaletteProps {
-  open: boolean;
-  nodes: GraphNode[];
-  graph?: DataFlowGraph;
+interface Props {
+  graph: DataFlowGraph;
   onClose: () => void;
-  onSelectNode: (nodeId: string) => void;
-  onApplySelector?: (query: string) => void;
+  onChoose: (match: CatalogMatch) => void;
+  onApplySelector: (query: string) => void;
 }
 
-export const SearchPalette: React.FC<SearchPaletteProps> = ({
-  open,
-  nodes,
-  graph,
-  onClose,
-  onSelectNode,
-  onApplySelector,
-}) => {
+const modes = { all: "All", object: "Objects", column: "Columns", code: "SQL" };
+type Mode = keyof typeof modes;
+
+export function SearchPalette({ graph, onClose, onChoose, onApplySelector }: Props) {
   const [query, setQuery] = useState("");
-  const [activeIdx, setActiveIdx] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const selectorActive = useMemo(
-    () => Boolean(graph && query.trim() && isSelectorSyntax(query)),
-    [graph, query],
+  const [mode, setMode] = useState<Mode>("all");
+  const [active, setActive] = useState(0);
+  const [limit, setLimit] = useState(60);
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const selector = useMemo(
+    () => (mode === "all" && isSelectorSyntax(query) ? evaluateSelector(graph, query) : null),
+    [mode, graph, query],
   );
-
-  const selectorEval = useMemo(
-    () => (selectorActive && graph ? evaluateSelector(graph, query) : null),
-    [selectorActive, graph, query],
+  const matches = useMemo<CatalogMatch[]>(() => {
+    if (selector?.valid)
+      return graph.nodes
+        .filter((n) => selector.matchedIds.has(n.id))
+        .map((node) => ({ node, kind: "object", reason: node.full_name, score: 0 }));
+    if (query.trim()) return searchCatalog(graph.nodes, query);
+    return [];
+  }, [graph, query, selector]);
+  const filtered = useMemo(
+    () => (mode === "all" ? matches : matches.filter((m) => m.kind === mode)),
+    [matches, mode],
   );
-
-  const matches = useMemo(() => {
-    if (selectorEval && selectorEval.valid) {
-      return nodes
-        .filter((n) => selectorEval.matchedIds.has(n.id))
-        .slice(0, 20)
-        .map((node) => ({ node, score: 1 }));
-    }
-    if (selectorEval && !selectorEval.valid) {
-      return [];
-    }
-    return searchNodes(nodes, query, 30);
-  }, [nodes, query, selectorEval]);
-
-  useEffect(() => {
-    if (open) {
-      setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 10);
-    } else {
-      setQuery("");
-    }
-  }, [open]);
-
-  useEffect(() => {
-    setActiveIdx(selectorActive && onApplySelector ? -1 : 0);
-  }, [query, selectorActive, onApplySelector]);
-
-  if (!open) return null;
-
-  const choose = (node: GraphNode) => {
-    onSelectNode(node.id);
+  const offset = Number(Boolean(selector?.valid));
+  const count = filtered.length + offset;
+  const select = (i: number) => {
+    if (!i && offset) onApplySelector(query.trim());
+    else if (filtered[i - offset]) onChoose(filtered[i - offset]);
+    else return;
     onClose();
   };
-
-  const applySelector = () => {
-    if (!onApplySelector || !selectorEval?.valid) return;
-    onApplySelector(query.trim());
-    onClose();
+  const reset = () => {
+    setActive(0);
+    setLimit(60);
   };
-
+  useEffect(() => {
+    document.getElementById(id + active)?.scrollIntoView({ block: "nearest" });
+  }, [id, active, mode, query]);
   return (
-    <div
-      className="fixed inset-0 z-50 bg-slate-950/45 flex items-start justify-center pt-20 px-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-xl rounded-2xl border border-[var(--df-border-strong)] bg-[var(--df-surface)] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[var(--df-border)]">
-          <Search className="w-4 h-4 text-[var(--df-text-subtle)] shrink-0" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setActiveIdx((i) => {
-                  if (!matches.length) return -1;
-                  if (i < 0) return 0;
-                  return (i + 1) % matches.length;
-                });
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIdx((i) => {
-                  if (!matches.length) return -1;
-                  if (i <= 0) return selectorActive && onApplySelector ? -1 : matches.length - 1;
-                  return i - 1;
-                });
-              } else if (e.key === "Enter") {
-                e.preventDefault();
-                if (
-                  (activeIdx === -1 || matches.length === 0) &&
-                  selectorEval?.valid &&
-                  onApplySelector
-                ) {
-                  applySelector();
-                } else if (matches[activeIdx]) {
-                  choose(matches[activeIdx].node);
-                } else if (selectorEval?.valid && onApplySelector) {
-                  applySelector();
-                }
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                onClose();
-              }
+    <Dialog title="Search lineage" className="palette" hideHeading onClose={onClose}>
+      <div className="search-head">
+        <Search size={20} />
+        <input
+          ref={input}
+          data-autofocus
+          type="text"
+          autoComplete="off"
+          spellCheck={false}
+          role="combobox"
+          aria-label="Search lineage"
+          aria-expanded={true}
+          aria-controls={id}
+          aria-activedescendant={count ? id + active : undefined}
+          placeholder="Search objects, columns or SQL"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            reset();
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              select(active);
+            }
+            if (count && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+              e.preventDefault();
+              const next = Math.max(0, Math.min(count - 1, active + (e.key === "ArrowUp" ? -1 : 1)));
+              if (next >= limit) setLimit((n) => n + 60);
+              setActive(next);
+            }
+          }}
+        />
+        <button type="button" className="btn ghost icon" aria-label="Close search" onClick={onClose}>
+          <X />
+        </button>
+      </div>
+      <div className="search-modes">
+        {(Object.keys(modes) as Mode[]).map((key) => (
+          <button
+            key={key}
+            aria-pressed={mode === key}
+            onClick={() => {
+              setMode(key);
+              reset();
+              input.current?.focus();
             }}
-            placeholder="Fuzzy search or selector (+model+1, schema:mart, owner:team)..."
-            className="flex-1 bg-transparent text-sm text-[var(--df-text)] placeholder:text-[var(--df-text-subtle)] outline-none"
-          />
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1 rounded-md hover:bg-[var(--df-surface-2)] text-[var(--df-text-subtle)]"
           >
-            <X className="w-4 h-4" />
+            {modes[key]}
           </button>
-        </div>
-
-        {selectorEval && onApplySelector && (
-          <button
-            type="button"
-            disabled={!selectorEval.valid}
-            onClick={applySelector}
-            onMouseEnter={() => setActiveIdx(-1)}
-            className={`w-full px-4 py-2.5 text-left border-b border-[var(--df-border)] flex items-center justify-between gap-2 text-xs transition-colors ${
-              activeIdx === -1
-                ? "bg-[var(--df-accent-soft)] text-[var(--df-accent)]"
-                : "bg-[var(--df-surface-2)] text-[var(--df-text)] hover:bg-[var(--df-accent-soft)]"
-            } disabled:opacity-60`}
-          >
-            <span className="flex items-center gap-2 min-w-0">
-              <Filter className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate font-semibold">
-                Apply as Selector Filter: <code className="font-mono">{query.trim()}</code>
-              </span>
-            </span>
-            <span className="shrink-0 font-mono text-[11px]">
-              {selectorEval.valid
-                ? `${selectorEval.matchedIds.size} matches · ↵`
-                : selectorEval.error ?? "invalid"}
-            </span>
-          </button>
+        ))}
+        {query && (
+          <span role="status">
+            {filtered.length} {filtered.length === 1 ? "match" : "matches"}
+          </span>
         )}
-
-        <div className="max-h-80 overflow-y-auto divide-y divide-[var(--df-border)]">
-          {query.trim() === "" ? (
-            <div className="px-4 py-6 text-center text-xs text-[var(--df-text-subtle)]">
-              Type to search across {nodes.length} objects or enter dbt/facet selectors.
+      </div>
+      {!query.trim() && (
+        <div className="search-examples">
+          <p>
+            {mode === "column"
+              ? "Open a column to trace its inputs and outputs."
+              : mode === "code"
+                ? "Find a literal phrase in a stored definition."
+                : mode === "object"
+                  ? "Find an object by name, owner, tag or description."
+                  : "Search the entire graph, including objects hidden by filters."}
+          </p>
+          {mode === "all" && (
+            <div>
+              <span>Try a filter</span>
+              {["schema", "owner", "tag", "type"].map((key) => {
+                const value = graph.nodes
+                  .map((node) =>
+                    key === "owner"
+                      ? getNodeOwner(node)
+                      : key === "tag"
+                        ? node.tags[0]
+                        : key === "schema"
+                          ? node.schema
+                          : node.type,
+                  )
+                  .find(Boolean);
+                if (!value) return null;
+                const text = key + ":" + (/\s/.test(value) ? '"' + value + '"' : value);
+                return (
+                  <button
+                    key={key}
+                    onClick={() => {
+                      setQuery(text);
+                      input.current?.focus();
+                    }}
+                  >
+                    {text}
+                  </button>
+                );
+              })}
             </div>
-          ) : matches.length === 0 ? (
-            <div className="px-4 py-6 text-center text-xs text-[var(--df-text-subtle)]">
-              {selectorEval && !selectorEval.valid
-                ? selectorEval.error ?? "Invalid selector expression"
-                : `No objects matched "${query}"`}
-            </div>
-          ) : (
-            matches.map(({ node }, idx) => {
-              const { classMeta, matMeta } = getNodeDisplayMeta(node);
-              return (
-                <button
-                  key={node.id}
-                  type="button"
-                  onClick={() => choose(node)}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
-                    idx === activeIdx ? "bg-[var(--df-accent-soft)]" : "hover:bg-[var(--df-surface-2)]"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: classMeta.accent }}
-                      />
-                      <span className="text-sm font-medium text-[var(--df-text)] truncate">
-                        {node.label}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[var(--df-text-subtle)] truncate pl-4">
-                      {node.full_name}
-                      {node.folder ? ` · ${node.folder}` : ""}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {matMeta && matMeta.short !== classMeta.short && (
-                      <span
-                        className="text-[9px] font-bold font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--df-surface-2)]"
-                        style={{ color: matMeta.accent }}
-                      >
-                        {matMeta.short}
-                      </span>
-                    )}
-                    <span
-                      className="text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full"
-                      style={{ backgroundColor: `${classMeta.accent}22`, color: classMeta.accent }}
-                    >
-                      {classMeta.label}
-                    </span>
-                  </div>
-                </button>
-              );
-            })
           )}
         </div>
+      )}
+      {selector && !selector.valid && (
+        <p className="inline-note">{selector.error} Choose SQL to search for literal text.</p>
+      )}
+      {query.trim() && !count && (
+        <p className="empty-message">No matches. Try a shorter name or a different category.</p>
+      )}
+      <div className="dialog-scroll search-results" id={id} role="listbox" aria-label="Search results">
+        {Boolean(offset) && (
+          <button
+            role="option"
+            id={id + "0"}
+            aria-selected={active === 0}
+            onClick={() => select(0)}
+            tabIndex={-1}
+          >
+            <span className="object-icon">
+              <Filter />
+            </span>
+            <b>Filter graph to {quantity(filtered.length, "object")}</b>
+            <CornerDownLeft />
+          </button>
+        )}
+        {filtered.slice(0, limit).map(({ node, column, kind, reason }, i) => (
+          <button
+            key={i}
+            role="option"
+            id={id + (i + offset)}
+            tabIndex={-1}
+            aria-selected={active === i + offset}
+            onClick={() => select(i + offset)}
+            title={reason}
+          >
+            {kind === "object" ? (
+              <ObjectIcon type={node.type} />
+            ) : (
+              <span className="object-icon">{kind === "code" ? <Braces /> : <Columns3 />}</span>
+            )}
+            <span className="result-text">
+              <b>{column || node.label}</b>
+              <span>{reason}</span>
+            </span>
+            <span className="result-action">
+              {column ? "Trace column" : kind === "code" ? "View SQL" : NODE_TYPE_META[node.type]?.label}
+            </span>
+          </button>
+        ))}
       </div>
-    </div>
+      {filtered.length > limit && (
+        <button className="btn ghost" onClick={() => setLimit((n) => n + 60)}>
+          Show more results
+        </button>
+      )}
+      <div className="dialog-footer key-hints">
+        <kbd>
+          <ArrowUp />
+        </kbd>
+        <kbd>
+          <ArrowDown />
+        </kbd>{" "}
+        Navigate <kbd>Enter</kbd> Open <kbd>Esc</kbd> Close
+      </div>
+    </Dialog>
   );
-};
+}

@@ -129,6 +129,12 @@ export function getLensLegendEntries(
     .slice(0, 10);
 }
 
+export interface DiagramSubset {
+  title: string;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+}
+
 export type MatrixRowAxis = "schema" | "database" | "domain";
 
 export interface ArchitectureMatrixCell {
@@ -151,7 +157,7 @@ export interface ArchitectureMatrixResult {
 }
 
 function matrixRowKey(n: GraphNode, axis: MatrixRowAxis): string {
-  if (axis === "database") return getNodeDatabase(n) || "unassigned";
+  if (axis === "database") return n.database || "Unassigned";
   if (axis === "domain") {
     return getNodeGroup(n) || getNodeFolderAtDepth(n, 1) || nodeSchemaKey(n) || "core";
   }
@@ -184,7 +190,7 @@ export function computeArchitectureMatrix(
 
     let cell = cells.get(ck);
     if (!cell) {
-      cell = { row: rKey, col: cKey, nodes: [], matBreakdown: {}, totalBlast: 0 };
+      cell = { row: rKey, col: cKey, nodes: [], matBreakdown: Object.create(null), totalBlast: 0 };
       cells.set(ck, cell);
     }
     cell.nodes.push(n);
@@ -274,7 +280,7 @@ export interface SchemaCouplingResult {
 }
 
 function couplingBucketKey(n: GraphNode, axis: CouplingAxis): string {
-  if (axis === "database") return getNodeDatabase(n) || "default";
+  if (axis === "database") return n.database || "Unassigned";
   if (axis === "layer") return getNodeObjectClass(n);
   return nodeSchemaKey(n) || n.database || n.schema || "default";
 }
@@ -289,10 +295,11 @@ export function computeSchemaCoupling(
   const nodeMap = new Map<string, GraphNode>(visibleNodes.map((n) => [n.id, n]));
   const bucketCounts = new Map<string, number>();
   const bucketMinOrder = new Map<string, number>();
-  const hasMidVaultLayers = fullGraph.nodes.some((n) => {
-    const ord = OBJECT_CLASS_META[getNodeObjectClass(n)]?.order ?? 50;
-    return ord >= 4 && ord <= 6;
-  });
+  // Storage types like TABLE and VIEW have a display order, not an architectural
+  // contract. Only compare inferred dbt layers or explicitly assigned layers.
+  const layers = new Set(["source", "staging", "raw_vault", "business_vault", "intermediate",
+    "dimension", "fact", "mart", "semantic", "metric", "exposure"]);
+  const hasMidVaultLayers = fullGraph.nodes.some(n => ["raw_vault", "business_vault", "intermediate"].includes(getNodeObjectClass(n)));
 
   for (const n of visibleNodes) {
     const bk = couplingBucketKey(n, axis);
@@ -328,10 +335,8 @@ export function computeSchemaCoupling(
     }
     pair.count++;
     pair.edges.push(e);
-    if (sb !== tb) {
-      totalCrossEdges++;
-      maxWeight = Math.max(maxWeight, pair.count);
-    }
+    maxWeight = Math.max(maxWeight, pair.count);
+    if (sb !== tb) totalCrossEdges++;
 
     // Architectural layer check (dbt / layered warehouses)
     if (sn.type !== "dbt_seed" && sn.type !== "dbt_snapshot") {
@@ -340,7 +345,7 @@ export function computeSchemaCoupling(
       const sOrd = OBJECT_CLASS_META[sCls]?.order ?? 50;
       const tOrd = OBJECT_CLASS_META[tCls]?.order ?? 50;
 
-      if (sOrd <= 12 && tOrd <= 12) {
+      if (layers.has(sCls) && layers.has(tCls)) {
         if (sOrd <= 3 && tOrd >= 8 && (hasMidVaultLayers || sOrd === 0)) {
           const vk = `skip\0${sn.id}\0${tn.id}`;
           if (!seenViolKeys.has(vk)) {
@@ -349,8 +354,8 @@ export function computeSchemaCoupling(
               id: vk,
               kind: "layer_skip",
               severity: "high",
-              title: `${tn.label} skips directly to ${sn.label}`,
-              detail: `${OBJECT_CLASS_META[tCls]?.label ?? tCls} reads ${OBJECT_CLASS_META[sCls]?.label ?? sCls} (${sb} -> ${tb})`,
+              title: `${sn.label} → ${tn.label}`,
+              detail: `${OBJECT_CLASS_META[tCls]?.label ?? tCls} reads ${OBJECT_CLASS_META[sCls]?.label ?? sCls} (${sb} → ${tb})`,
               sourceId: sn.id,
               targetId: tn.id,
               sourceBucket: sb,
@@ -365,7 +370,7 @@ export function computeSchemaCoupling(
               id: vk,
               kind: "backward_flow",
               severity: "medium",
-              title: `Backward layer dependency: ${sn.label} → ${tn.label}`,
+              title: `${sn.label} → ${tn.label}`,
               detail: `${OBJECT_CLASS_META[sCls]?.label ?? sCls} feeds earlier layer ${OBJECT_CLASS_META[tCls]?.label ?? tCls}`,
               sourceId: sn.id,
               targetId: tn.id,
@@ -378,34 +383,28 @@ export function computeSchemaCoupling(
     }
   }
 
-  // Cross-bucket cycles
-  const cycles: { a: string; b: string; abCount: number; baCount: number }[] = [];
-  for (let i = 0; i < buckets.length; i++) {
-    for (let j = i + 1; j < buckets.length; j++) {
-      const a = buckets[i];
-      const b = buckets[j];
-      const ab = matrix.get(`${a}\0${b}`);
-      const ba = matrix.get(`${b}\0${a}`);
-      if (ab && ba && ab.count > 0 && ba.count > 0) {
-        cycles.push({ a, b, abCount: ab.count, baCount: ba.count });
-        const sampleEdge = ab.edges[0];
-        const vk = `cyc\0${a}\0${b}`;
-        if (!seenViolKeys.has(vk)) {
-          seenViolKeys.add(vk);
-          violations.push({
-            id: vk,
-            kind: "schema_cycle",
-            severity: "high",
-            title: `Bidirectional coupling: ${a} ↔ ${b}`,
-            detail: `${ab.count} edge(s) ${a}→${b} and ${ba.count} edge(s) ${b}→${a}`,
-            sourceId: sampleEdge.source,
-            targetId: sampleEdge.target,
-            sourceBucket: a,
-            targetBucket: b,
-          });
-        }
-      }
-    }
+  // Reciprocal links between groups do not imply a cycle between objects.
+  // Scan only populated cells, even for an extremely sparse warehouse.
+  const cycles: SchemaCouplingResult["cycles"] = [];
+  const bucketOrder = new Map(buckets.map((bucket, index) => [bucket, index]));
+  for (const ab of matrix.values()) {
+    const {sourceBucket:a, targetBucket:b} = ab;
+    if (bucketOrder.get(a)! >= bucketOrder.get(b)!) continue;
+    const ba = matrix.get(b + "\0" + a);
+    if (!ba) continue;
+    cycles.push({ a, b, abCount: ab.count, baCount: ba.count });
+    const edge = ab.edges[0];
+    violations.push({
+      id: "cyc\0" + a + "\0" + b,
+      kind: "schema_cycle",
+      severity: "high",
+      title: a + " ↔ " + b,
+      detail: ab.count + " from " + a + " to " + b + " and " + ba.count + " in reverse",
+      sourceId: edge.source,
+      targetId: edge.target,
+      sourceBucket: a,
+      targetBucket: b,
+    });
   }
 
   violations.sort((a, b) => {

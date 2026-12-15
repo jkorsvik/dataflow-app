@@ -4,7 +4,8 @@ use crate::models::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-type Adjacency = (HashMap<String, BTreeSet<String>>, HashMap<String, BTreeSet<String>>);
+type Neighbors = HashMap<String, BTreeSet<String>>;
+type Adjacency = (Neighbors, Neighbors);
 
 fn adjacency(graph: &DataFlowGraph) -> Adjacency {
     let valid: HashSet<&str> = graph.nodes.iter().map(|n| n.id.as_str()).collect();
@@ -28,83 +29,58 @@ fn adjacency(graph: &DataFlowGraph) -> Adjacency {
 }
 
 pub fn find_cycles(graph: &DataFlowGraph) -> Vec<Vec<String>> {
-    let (down, _) = adjacency(graph);
-    let mut index: usize = 0;
-    let mut indices: HashMap<String, usize> = HashMap::new();
-    let mut lowlink: HashMap<String, usize> = HashMap::new();
-    let mut stack: Vec<String> = Vec::new();
-    let mut on_stack: HashSet<String> = HashSet::new();
-    let mut sccs: Vec<Vec<String>> = Vec::new();
+    let (down, up) = adjacency(graph);
+    cycle_groups(&down, &up)
+}
 
-    #[allow(clippy::too_many_arguments)]
-    fn strongconnect(
-        v: &str,
-        down: &HashMap<String, BTreeSet<String>>,
-        index: &mut usize,
-        indices: &mut HashMap<String, usize>,
-        lowlink: &mut HashMap<String, usize>,
-        stack: &mut Vec<String>,
-        on_stack: &mut HashSet<String>,
-        sccs: &mut Vec<Vec<String>>,
-    ) {
-        indices.insert(v.to_string(), *index);
-        lowlink.insert(v.to_string(), *index);
-        *index += 1;
-        stack.push(v.to_string());
-        on_stack.insert(v.to_string());
-
-        if let Some(neighbors) = down.get(v) {
-            for w in neighbors {
-                if !indices.contains_key(w.as_str()) {
-                    strongconnect(w, down, index, indices, lowlink, stack, on_stack, sccs);
-                    let w_low = lowlink[w.as_str()];
-                    if let Some(v_low) = lowlink.get_mut(v) {
-                        *v_low = (*v_low).min(w_low);
-                    }
-                } else if on_stack.contains(w.as_str()) {
-                    let w_idx = indices[w.as_str()];
-                    if let Some(v_low) = lowlink.get_mut(v) {
-                        *v_low = (*v_low).min(w_idx);
-                    }
-                }
-            }
+/// Iterative Kosaraju traversal. Reuse both adjacency maps and keep the
+/// remaining neighbors on the heap instead of the native or WASM call stack.
+fn cycle_groups(down: &Neighbors, up: &Neighbors) -> Vec<Vec<String>> {
+    let mut seen = HashSet::with_capacity(down.len());
+    let mut finished = Vec::with_capacity(down.len());
+    let mut frames = Vec::new();
+    for start in down.keys() {
+        if !seen.insert(start) {
+            continue;
         }
-
-        if lowlink[v] == indices[v] {
-            let mut comp = Vec::new();
-            while let Some(w) = stack.pop() {
-                on_stack.remove(&w);
-                let done = w == v;
-                comp.push(w);
-                if done {
-                    break;
+        frames.push((start, down[start].iter()));
+        while let Some((node, neighbors)) = frames.last_mut() {
+            if let Some(child) = neighbors.next() {
+                if seen.insert(child) {
+                    frames.push((child, down[child].iter()));
                 }
-            }
-            if comp.len() > 1 {
-                comp.sort();
-                sccs.push(comp);
+            } else {
+                finished.push(*node);
+                frames.pop();
             }
         }
     }
 
-    let mut keys: Vec<String> = down.keys().cloned().collect();
-    keys.sort();
-    for k in keys {
-        if !indices.contains_key(&k) {
-            strongconnect(
-                &k,
-                &down,
-                &mut index,
-                &mut indices,
-                &mut lowlink,
-                &mut stack,
-                &mut on_stack,
-                &mut sccs,
-            );
+    seen.clear();
+    let mut cycles = Vec::new();
+    let mut pending = Vec::new();
+    let mut component = Vec::new();
+    for start in finished.into_iter().rev() {
+        if !seen.insert(start) {
+            continue;
+        }
+        component.clear();
+        pending.push(start);
+        while let Some(node) = pending.pop() {
+            component.push(node);
+            for source in &up[node] {
+                if seen.insert(source) {
+                    pending.push(source);
+                }
+            }
+        }
+        if component.len() > 1 {
+            component.sort_unstable();
+            cycles.push(component.iter().copied().cloned().collect());
         }
     }
-    sccs.sort();
-    sccs
+    cycles.sort_unstable();
+    cycles
 }
 
 pub fn compute_stats(graph: &DataFlowGraph) -> GraphStats {
@@ -149,7 +125,7 @@ pub fn compute_stats(graph: &DataFlowGraph) -> GraphStats {
         roots,
         leaves,
         orphans,
-        cycles: find_cycles(graph),
+        cycles: cycle_groups(&down, &up),
     }
 }
 
@@ -517,7 +493,7 @@ pub fn generate_drop_script(
         lines.push(format!("-- WARNING: Dependency cycles detected ({}).", cycle_str.join("; ")));
     }
 
-    let suffix = if cascade && !matches!(resolved_dialect, Dialect::Mysql | Dialect::Tsql) {
+    let suffix = if cascade && matches!(resolved_dialect, Dialect::Postgres | Dialect::Redshift | Dialect::Duckdb) {
         " CASCADE"
     } else {
         ""
@@ -538,7 +514,7 @@ pub fn generate_drop_script(
                 }
                 match mat.as_str() {
                     "table" | "incremental" => "TABLE",
-                    "materialized_view" if resolved_dialect != Dialect::Snowflake => {
+                    "materialized_view" => {
                         "MATERIALIZED VIEW"
                     }
                     "dynamic_table" => "DYNAMIC TABLE",
@@ -546,12 +522,17 @@ pub fn generate_drop_script(
                 }
             } else {
                 match node.node_type {
-                    NodeType::MaterializedView if resolved_dialect != Dialect::Snowflake => {
+                    NodeType::MaterializedView => {
                         "MATERIALIZED VIEW"
                     }
                     NodeType::Wrapper => "WRAPPER",
                     NodeType::View | NodeType::BaseView => "VIEW",
-                    _ => "TABLE",
+                    NodeType::Datasource => "DATASOURCE",
+                    NodeType::Table | NodeType::DbtSeed | NodeType::DbtSnapshot => "TABLE",
+                    _ => {
+                        lines.push(format!("-- Skipped non-physical or unresolved object: {}", node.full_name));
+                        continue;
+                    }
                 }
             };
             lines.push(format!("DROP {kw} IF EXISTS {}{suffix};", node.full_name));

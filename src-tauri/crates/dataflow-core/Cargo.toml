@@ -1,17 +1,17 @@
 [package]
 name = "dataflow-core"
-version = "1.1.0"
+version = "1.2.0-rc.1"
 edition = "2021"
 description = "Core SQL, Denodo VQL, and dbt AST/column-lineage engine for DataFlow"
 
 [features]
 default = ["fs"]
-fs = ["dep:walkdir", "dep:serde_yaml"]
+fs = ["dep:walkdir", "dep:serde-saphyr"]
 
 [dependencies]
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml = { version = "0.9", optional = true }
+serde-saphyr = { version = "3.1", optional = true, default-features = false, features = ["deserialize"] }
 sqlparser = "0.53"
 walkdir = { version = "2", optional = true }

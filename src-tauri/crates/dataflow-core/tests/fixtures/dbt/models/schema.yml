@@ -1,0 +1,20 @@
+version: 2
+sources:
+  - name: raw
+    schema: landing
+    tables:
+      - name: orders
+        columns:
+          - name: amount
+            data_type: decimal
+            description: "Beløp per ordre"
+models:
+  - name: daily
+    description: "Daily amounts"
+    columns:
+      - name: total
+exposures:
+  - name: report
+    type: dashboard
+    depends_on:
+      - ref('daily')

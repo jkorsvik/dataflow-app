@@ -2,125 +2,119 @@ name: Release Desktop App
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
 
-jobs:
-  prepare:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      release_id: ${{ steps.rel.outputs.release_id }}
-      tag_name: ${{ steps.rel.outputs.tag_name }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Ensure draft GitHub release exists
-        id: rel
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="v$(jq -r .version src-tauri/tauri.conf.json)"
-          else
-            TAG="${{ github.ref_name }}"
-          fi
-          REL_ID=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=20" --jq ".[] | select(.tag_name == \"${TAG}\") | .id" | head -n 1 || true)
-          if [ -z "$REL_ID" ]; then
-            REL_ID=$(gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" \
-              -f tag_name="$TAG" \
-              -f target_commitish="${GITHUB_SHA}" \
-              -f name="DataFlow ${TAG}" \
-              -F draft=true \
-              -F generate_release_notes=true \
-              --jq '.id')
-          fi
-          if [ -z "$REL_ID" ]; then
-            echo "Error: failed to determine release_id for ${TAG}" >&2
-            exit 1
-          fi
-          echo "Resolved release_id=${REL_ID} for tag=${TAG}"
-          echo "release_id=${REL_ID}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+permissions:
+  contents: read
 
-  build:
-    needs: prepare
-    permissions:
-      contents: write
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # Reuse the Windows installers and the portable HTML already exercised by CI.
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  bundle:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            args: "--target aarch64-apple-darwin"
-            rust_target: "aarch64-apple-darwin"
-            cache_key: "macos-arm64"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
-            rust_target: "x86_64-apple-darwin"
-            cache_key: "macos-x64"
-          - platform: ubuntu-22.04
-            args: ""
-            rust_target: ""
-            cache_key: "linux-x64"
-          - platform: ubuntu-22.04-arm
-            args: ""
-            rust_target: ""
-            cache_key: "linux-arm64"
-          - platform: windows-latest
-            args: ""
-            rust_target: ""
-            cache_key: "windows-x64"
-    runs-on: ${{ matrix.platform }}
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            name: macos-arm64
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            name: macos-x64
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            name: linux-x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            name: linux-arm64
+    runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Linux Tauri dependencies
-        if: matrix.platform == 'ubuntu-22.04' || matrix.platform == 'ubuntu-22.04-arm'
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          targets: ${{ matrix.rust_target }}
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+          bun-version: "1.3.14"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
-          key: ${{ matrix.cache_key }}
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Build and upload Tauri installers
-        uses: tauri-apps/tauri-action@v1
+          key: ${{ matrix.name }}
+      - name: Build and collect platform installers
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET: ${{ matrix.target }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun run tauri build --ci --target "$TARGET" -- --locked
+          mkdir installers
+          bundle="src-tauri/target/$TARGET/release/bundle"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            cp "$bundle"/dmg/*.dmg installers/
+            version=$(jq -r .version src-tauri/tauri.conf.json)
+            arch=x64
+            if [[ "$TARGET" == aarch64-* ]]; then arch=aarch64; fi
+            tar -czf "installers/DataFlow_${version}_${arch}.app.tar.gz" -C "$bundle/macos" DataFlow.app
+          else
+            cp "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage installers/
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          releaseId: ${{ needs.prepare.outputs.release_id }}
-          tauriScript: bun run tauri
-          uploadUpdaterJson: false
-          retryAttempts: 2
-          args: ${{ matrix.args }}
+          name: DataFlow-${{ matrix.name }}
+          path: installers/
+          if-no-files-found: error
 
   publish:
-    needs: [prepare, build]
-    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [verify, bundle]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - name: Publish GitHub release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: DataFlow-*
+          path: installers
+          merge-multiple: true
+      - name: Publish only a new tag with all expected artifacts
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          test -n "$RELEASE_ID"
-          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" -F draft=false
+          cd installers
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release already exists for $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          # Two Linux and two macOS architectures, Windows x64 and portable HTML.
+          shopt -s nullglob
+          for suffix in deb rpm AppImage dmg app.tar.gz; do
+            files=(*."$suffix")
+            test "${#files[@]}" -eq 2
+          done
+          for suffix in msi exe; do
+            files=(*."$suffix")
+            test "${#files[@]}" -eq 1
+          done
+          test -s DataFlow.html
+          sha256sum ./* > SHA256SUMS.txt
+          args=(--verify-tag --title "DataFlow $GITHUB_REF_NAME" --generate-notes)
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${args[@]}" ./*

@@ -254,6 +254,16 @@ describe("Compound Sugiyama layout, SVG export, and SQL tokenizer", () => {
     expect(mmd).toContain("flowchart LR");
   });
 
+  it("preserves exact SQL casing and literal template markers", async () => {
+    const title = "__TITLE__ __GRAPH_JSON__ __THEME__ __FOCUS_JSON__ __DATAFLOW_PAYLOAD__";
+    const definition = "select '" + title + "' as marker from orders";
+    expect(tokenizeSql(definition).map(token => token.text).join("")).toBe(definition);
+    const graph = { ...SAMPLE_GRAPH, nodes: [{ ...SAMPLE_GRAPH.nodes[0], definition }] };
+    const html = await renderStandaloneHtml(graph, { title });
+    expect(html).toContain("<title>" + title + "</title>");
+    expect(html).toContain(definition);
+  });
+
   it("lazy-loads the standalone viewer template and embeds graph payload", async () => {
     const html = await renderStandaloneHtml(SAMPLE_GRAPH, {
       title: "Lazy Export Check",
@@ -520,3 +530,15 @@ describe("enterprise scale clustering, dbt object classification, and dual-depth
   });
 });
 
+
+it("keeps Snowflake materialized views distinct from tables and ordinary views", () => {
+  for (const type of ["materialized_view", "dbt_model"] as const) {
+    const node = { ...SAMPLE_GRAPH.nodes[2], type, metadata: { materialized: "materialized_view" } };
+    const sql = computeDropScript({ ...SAMPLE_GRAPH, nodes: [node], edges: [] }, [node.id], {
+      dialect: "snowflake", cascade: true, includeDependents: false,
+    });
+    expect(sql.split("\n").filter(line => line.startsWith("DROP "))).toEqual([
+      "DROP MATERIALIZED VIEW IF EXISTS mart.dm_exec@kpis;",
+    ]);
+  }
+});

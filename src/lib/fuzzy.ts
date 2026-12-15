@@ -1,3 +1,4 @@
+import { getNodeOwner } from "./graphUtils";
 import type { GraphNode } from "../types/graph";
 
 /**
@@ -76,4 +77,87 @@ export function searchNodes(nodes: GraphNode[], query: string, limit = 30): Fuzz
   }
   scored.sort((a, b) => b.score - a.score || a.node.label.localeCompare(b.node.label));
   return scored.slice(0, limit);
+}
+
+export interface CatalogMatch {
+  node: GraphNode;
+  column?: string;
+  kind: "object" | "column" | "code";
+  reason: string;
+  score: number;
+}
+
+function snippet(value: string, pos: number) {
+  const start = Math.max(0, pos - 24);
+  const end = start + 94;
+  return (
+    (start ? "…" : "") +
+    value.slice(start, end).replace(/\s+/g, " ").trim() +
+    (end < value.length ? "…" : "")
+  );
+}
+
+/** Rank exact fields above partial object names, and literal SQL above weak fuzzy hits. */
+export function searchCatalog(nodes: GraphNode[], query: string): CatalogMatch[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const hits: CatalogMatch[] = [];
+  for (const node of nodes) {
+    const name = Math.max(
+      fuzzyScore(q, node.label) * 1.08,
+      fuzzyScore(q, node.full_name),
+      fuzzyScore(q, node.id),
+    );
+    const description = node.description.toLowerCase().indexOf(q);
+    const tag = node.tags.find((t) => t.toLowerCase().includes(q));
+    const owner = getNodeOwner(node);
+    let score = name;
+    let reason = node.full_name;
+    if (name < 500) {
+      if (tag) {
+        score = 560;
+        reason = "Tag · " + tag;
+      } else if (owner.toLowerCase().includes(q)) {
+        score = 550;
+        reason = "Owner · " + owner;
+      } else if (description !== -1) {
+        score = 510;
+        reason = snippet(node.description, description);
+      } else if ([node.schema, node.database, node.folder].some((v) => v.toLowerCase().includes(q))) {
+        score = 490;
+        reason = node.folder || node.full_name;
+      }
+    }
+    if (score) hits.push({ kind: "object", node, score, reason });
+    for (const column of node.columns ?? []) {
+      const bare = fuzzyScore(q, column.name);
+      // Match a qualified name only if part of the query belongs to the field.
+      const split = Math.max(q.lastIndexOf("."), q.lastIndexOf(" "));
+      const qualified =
+        split > 0 &&
+        split < q.length - 1 &&
+        column.name.toLowerCase().includes(q.slice(split + 1)) &&
+        normalizeFuzzy(node.full_name).includes(normalizeFuzzy(q.slice(0, split)));
+      const pos = column.description.toLowerCase().indexOf(q);
+      const fieldScore = Math.max(bare, qualified ? 980 : 0, pos >= 0 ? 505 : 0);
+      if (fieldScore)
+        hits.push({
+          kind: "column",
+          node,
+          column: column.name,
+          score: fieldScore,
+          reason: node.full_name + (pos >= 0 && bare < 500 ? " · " + snippet(column.description, pos) : ""),
+        });
+    }
+    if (node.definition) {
+      const pos = node.definition.toLowerCase().indexOf(q);
+      if (pos !== -1) hits.push({ kind: "code", node, score: 450, reason: snippet(node.definition, pos) });
+    }
+  }
+  return hits.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.node.full_name.localeCompare(b.node.full_name) ||
+      (a.column ?? "").localeCompare(b.column ?? ""),
+  );
 }

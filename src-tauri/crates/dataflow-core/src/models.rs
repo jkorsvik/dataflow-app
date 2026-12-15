@@ -207,7 +207,7 @@ pub fn merge_column_mappings(existing: &[ColumnMapping], incoming: &[ColumnMappi
         }
         let tx = match m.transform.as_str() {
             "direct" | "expression" | "aggregation" | "join_key" => m.transform.as_str(),
-            _ => "direct",
+            _ => "unknown",
         };
         let key = (
             m.source_column.to_lowercase(),

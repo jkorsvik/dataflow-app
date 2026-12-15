@@ -29,10 +29,7 @@ export function tokenizeSql(input: string): SqlToken[] {
     } else if (/^\d/.test(text)) {
       kind = "num";
     }
-    tokens.push({
-      kind,
-      text: kind === "kw" ? text.toUpperCase() : text,
-    });
+    tokens.push({ kind, text });
     lastIndex = idx + text.length;
   }
 

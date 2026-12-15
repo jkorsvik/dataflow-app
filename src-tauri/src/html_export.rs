@@ -39,8 +39,6 @@ pub fn render_html(
         _ => "auto",
     };
 
-    let graph_json = serde_json::to_string(graph).map_err(|e| e.to_string())?;
-    let focus_json = serde_json::to_string(focus).map_err(|e| e.to_string())?;
     let payload_val = serde_json::json!({
         "title": resolved_title,
         "theme": resolved_theme,
@@ -49,11 +47,12 @@ pub fn render_html(
     });
     let payload_json = serde_json::to_string(&payload_val).map_err(|e| e.to_string())?;
 
-    Ok(VIEWER_HTML_TEMPLATE
-        .replace("__DATAFLOW_PAYLOAD__", &safe_json_for_script(&payload_json))
-        .replace("__TITLE__", &html_escape(&resolved_title))
-        .replace("__THEME__", resolved_theme)
-        .replace("__FOCUS_JSON__", &safe_json_for_script(&focus_json))
-        .replace("__GRAPH_JSON__", &safe_json_for_script(&graph_json)))
+    // Insert user data once, without interpreting markers in the title or SQL.
+    let (head, tail) = VIEWER_HTML_TEMPLATE
+        .split_once("__DATAFLOW_PAYLOAD__")
+        .ok_or("Viewer template has no payload slot")?;
+    let mut html = head.replace("__TITLE__", &html_escape(&resolved_title));
+    html.push_str(&safe_json_for_script(&payload_json));
+    html.push_str(tail);
+    Ok(html)
 }
-

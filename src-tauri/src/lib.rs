@@ -132,7 +132,6 @@ pub fn run(context: tauri::Context) {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_sample_datasets,
             parse_path,
@@ -405,6 +404,16 @@ GROUP BY id
         assert!(drop_sql.contains("DROP MATERIALIZED VIEW IF EXISTS mart.mart_liquidity;"));
         assert!(drop_sql.contains("DROP VIEW IF EXISTS reporting.v_summary;"));
         assert!(!drop_sql.contains("int_positions"));
+    }
+
+    #[test]
+    fn viewer_preserves_literal_template_markers() {
+        let text = "__TITLE__ __GRAPH_JSON__ __THEME__ __FOCUS_JSON__ __DATAFLOW_PAYLOAD__";
+        let sql = format!("CREATE VIEW test AS SELECT '{text}' AS marker FROM orders");
+        let graph = parse_content(&sql, Dialect::Postgres, "demo.sql").unwrap();
+        let html = html_export::render_html(&graph, Some(text), None, &[]).unwrap();
+        assert!(html.contains(&format!("<title>{text}</title>")));
+        assert!(html.contains(&sql));
     }
 
     #[test]

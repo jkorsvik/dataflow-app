@@ -1,374 +1,277 @@
-import React, { useMemo, useState } from "react";
-import { AlertTriangle, Crosshair, ExternalLink, Flame, Network, RefreshCw } from "lucide-react";
-import {
-  computeSchemaCoupling,
-  type ArchitectureViolation,
-  type CouplingAxis,
-  type CouplingEdgePair,
-} from "../lib/architectureMetrics";
-import { getNodeDisplayMeta, OBJECT_CLASS_META } from "../lib/graphUtils";
-import type { DataFlowGraph, GraphNode } from "../types/graph";
+import { quantity } from "../lib/format";
+import { useMemo, useState } from "react";
+import { ArrowRight, Download, Network, Share2, X } from "lucide-react";
+import { computeSchemaCoupling, type CouplingAxis, type DiagramSubset } from "../lib/architectureMetrics";
+import { OBJECT_CLASS_META } from "../lib/graphUtils";
+import { csv } from "../lib/lineageAnalysis";
+import type { DataFlowGraph, GraphEdge, GraphNode } from "../types/graph";
+import { ObjectIcon } from "./Primitives";
 
-interface SchemaCouplingViewProps {
+interface Props {
   graph: DataFlowGraph;
   visibleNodes: GraphNode[];
-  visibleEdges: DataFlowGraph["edges"];
+  visibleEdges: GraphEdge[];
   blastRadiusMap: Map<string, number>;
-  onInspectViolation: (sourceId: string, targetId: string) => void;
-  onFocusNode: (nodeId: string) => void;
-  onOpenBucketPairInGraph: (
-    axis: CouplingAxis,
-    sourceBucket: string,
-    targetBucket: string,
-  ) => void;
+  onFocusNode: (id: string) => void;
+  onExplore: (data: DiagramSubset) => void;
+  onSave: (filename: string, data: string) => void;
 }
 
-export const SchemaCouplingView: React.FC<SchemaCouplingViewProps> = ({
+const reviewLabels = {
+  layer_skip: "Possible layer skip",
+  backward_flow: "Reverse layer order",
+  schema_cycle: "Two-way dependency",
+};
+
+export function SchemaCouplingView({
   graph,
   visibleNodes,
   visibleEdges,
   blastRadiusMap,
-  onInspectViolation,
   onFocusNode,
-  onOpenBucketPairInGraph,
-}) => {
+  onExplore,
+  onSave,
+}: Props) {
   const [axis, setAxis] = useState<CouplingAxis>("schema");
-  const [auditTab, setAuditTab] = useState<"violations" | "hubs">("violations");
-  const [selectedPairKey, setSelectedPairKey] = useState<string | null>(null);
-
-  const coupling = useMemo(
+  const [tab, setTab] = useState<"review" | "impact" | null>(null);
+  const [selected, setSelected] = useState("");
+  const [limit, setLimit] = useState(100);
+  const data = useMemo(
     () => computeSchemaCoupling(graph, visibleNodes, visibleEdges, axis, blastRadiusMap),
     [graph, visibleNodes, visibleEdges, axis, blastRadiusMap],
   );
+  const pairs = useMemo(() => [...data.matrix.entries()].sort((a, b) => b[1].count - a[1].count), [data]);
+  const flagged = useMemo(
+    () =>
+      new Set(
+        data.violations.flatMap((v) => [
+          v.sourceBucket + "\0" + v.targetBucket,
+          ...(v.kind === "schema_cycle" ? [v.targetBucket + "\0" + v.sourceBucket] : []),
+        ]),
+      ),
+    [data],
+  );
+  const format = (name: string) => (axis === "layer" ? (OBJECT_CLASS_META[name]?.label ?? name) : name);
+  const pair = data.matrix.get(selected);
+  const review = (tab ?? (data.violations.length ? "review" : "impact")) === "review";
+  const sparse = data.buckets.length > 36;
 
-  const cyclePairSet = useMemo(() => {
-    const s = new Set<string>();
-    for (const c of coupling.cycles) {
-      s.add(`${c.a}\0${c.b}`);
-      s.add(`${c.b}\0${c.a}`);
-    }
-    return s;
-  }, [coupling.cycles]);
+  const show = (title: string, edges: GraphEdge[]) => {
+    const ids = new Set(edges.flatMap((edge) => [edge.source, edge.target]));
+    onExplore({ title, nodes: visibleNodes.filter((n) => ids.has(n.id)), edges });
+  };
 
-  const violationPairSet = useMemo(() => {
-    const s = new Set<string>();
-    for (const v of coupling.violations) {
-      s.add(`${v.sourceBucket}\0${v.targetBucket}`);
-    }
-    return s;
-  }, [coupling.violations]);
+  const exportEdges = () =>
+    onSave(
+      "coupling.csv",
+      csv([
+        ["axis", "from", "to", "source", "target", "kind"],
+        ...pairs.flatMap(([, p]) =>
+          p.edges.map((e) => [axis, p.sourceBucket, p.targetBucket, e.source, e.target, e.kind]),
+        ),
+      ]),
+    );
 
-  const selectedPair: CouplingEdgePair | undefined = selectedPairKey
-    ? coupling.matrix.get(selectedPairKey)
-    : undefined;
-
-  const formatBucket = (b: string) =>
-    axis === "layer" ? (OBJECT_CLASS_META[b]?.label ?? b) : b;
+  const cell = (key: string) => {
+    const entry = data.matrix.get(key);
+    if (!entry) return <span>—</span>;
+    const label = format(entry.sourceBucket) + " → " + format(entry.targetBucket);
+    const tint = Math.round(6 + Math.sqrt(entry.count / data.maxWeight) * 16);
+    return (
+      <button
+        type="button"
+        aria-pressed={key === selected}
+        onClick={() => setSelected(selected === key ? "" : key)}
+        title={label + (flagged.has(key) ? " · Review suggested" : "")}
+        aria-label={label + " · " + quantity(entry.count, "link")}
+        style={{ background: "color-mix(in srgb, var(--df-accent) " + tint + "%, var(--df-surface))" }}
+      >
+        {entry.count}
+        {flagged.has(key) && <i aria-hidden="true" />}
+      </button>
+    );
+  };
 
   return (
-    <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--df-bg)]">
-      {/* Header Controls */}
-      <div className="px-4 py-2.5 border-b border-[var(--df-border)] bg-[var(--df-surface)] flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3">
-          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--df-text)]">
-            <Network className="w-4 h-4 text-[var(--df-accent)]" />
-            <span>Coupling & Architecture Audit</span>
-          </div>
-          <div className="inline-flex items-center rounded-lg border border-[var(--df-border)] bg-[var(--df-surface-2)] p-0.5 text-[11px]">
-            {(
-              [
-                ["schema", "Schema × Schema"],
-                ["database", "Database × Database"],
-                ["layer", "Layer × Layer"],
-              ] as [CouplingAxis, string][]
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                onClick={() => {
-                  setAxis(k);
-                  setSelectedPairKey(null);
-                }}
-                className={`px-2.5 py-0.5 rounded-md font-medium transition-colors ${
-                  axis === k
-                    ? "bg-[var(--df-surface)] text-[var(--df-accent)] shadow-sm font-semibold"
-                    : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 text-[11px] font-mono">
-          <span className="px-2 py-0.5 rounded bg-[var(--df-surface-2)] text-[var(--df-text-muted)]">
-            {coupling.buckets.length} buckets · {coupling.totalCrossEdges} cross-edges
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded font-semibold ${
-              coupling.violations.length > 0
-                ? "bg-amber-500/15 text-amber-500"
-                : "bg-emerald-500/15 text-emerald-500"
-            }`}
-          >
-            {coupling.violations.length} violations
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded font-semibold ${
-              coupling.cycles.length > 0
-                ? "bg-rose-500/15 text-rose-500"
-                : "bg-emerald-500/15 text-emerald-500"
-            }`}
-          >
-            {coupling.cycles.length} cycles
-          </span>
-        </div>
+    <section className="analysis-view" aria-label="Coupling">
+      <div className="analysis-options">
+        <h2>
+          <Share2 /> Coupling
+        </h2>
+        <select
+          className="control"
+          value={axis}
+          aria-label="Group dependencies by"
+          onChange={(e) => {
+            setAxis(e.target.value as CouplingAxis);
+            setSelected("");
+            setLimit(100);
+            setTab(null);
+          }}
+        >
+          <option value="schema">Schema</option>
+          <option value="database">Database</option>
+          <option value="layer">Layer</option>
+        </select>
+        <span>
+          {quantity(data.totalCrossEdges, "cross-group link")} ·{" "}
+          {quantity(data.cycles.length, "two-way pair")}
+        </span>
+        <button className="btn" disabled={!pairs.length} onClick={exportEdges}>
+          <Download /> Export CSV
+        </button>
       </div>
-
-      {/* Heatmap Matrix + Audit Drawer */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
-          <div className="flex-1 overflow-auto p-4">
-            {coupling.buckets.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-[var(--df-text-subtle)]">
-                No dependencies in current selection.
-              </div>
+      <div className="analysis-body">
+        <div className="analysis-content">
+          <p className="analysis-hint">
+            Rows feed columns. Counts include direct links only.
+            {!!flagged.size && (
+              <span>
+                <i /> Review suggested
+              </span>
+            )}
+          </p>
+          <div className="analysis-scroll" tabIndex={0} role="region" aria-label="Dependency counts">
+            {!pairs.length ? (
+              <p className="empty-message">No direct links in this view.</p>
+            ) : sparse ? (
+              <>
+                <table className="architecture-table coupling-table">
+                  <thead>
+                    <tr>
+                      <th>Source</th>
+                      <th>Target</th>
+                      <th>Links</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pairs.slice(0, limit).map(([key, p]) => (
+                      <tr key={key}>
+                        <th scope="row">{format(p.sourceBucket)}</th>
+                        <td>{format(p.targetBucket)}</td>
+                        <td>{cell(key)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {pairs.length > limit && (
+                  <button className="btn" onClick={() => setLimit((n) => n + 100)}>
+                    Show more pairs
+                  </button>
+                )}
+              </>
             ) : (
-              <table className="border-separate border-spacing-1 text-[11px]">
+              <table className="architecture-table coupling-table">
                 <thead>
                   <tr>
-                    <th className="sticky left-0 top-0 z-20 px-2.5 py-2 rounded bg-[var(--df-surface)] border border-[var(--df-border)] text-left text-[10px] font-bold uppercase text-[var(--df-text-subtle)]">
-                      Source ↓ → Target →
-                    </th>
-                    {coupling.buckets.map((colB) => (
-                      <th
-                        key={colB}
-                        title={formatBucket(colB)}
-                        className="sticky top-0 z-10 px-1.5 py-2 rounded bg-[var(--df-surface)] border border-[var(--df-border)] text-center font-mono text-[10px] font-semibold text-[var(--df-text)] min-w-[74px] max-w-[100px]"
-                      >
-                        <div className="truncate">{formatBucket(colB)}</div>
+                    <th scope="col">Source → Target</th>
+                    {data.buckets.map((col) => (
+                      <th key={col} scope="col" title={format(col)}>
+                        {format(col)}
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {coupling.buckets.map((rowB) => (
-                    <tr key={rowB}>
-                      <th
-                        title={formatBucket(rowB)}
-                        className="sticky left-0 z-10 px-2.5 py-1.5 rounded bg-[var(--df-surface)] border border-[var(--df-border)] text-left font-mono text-[10.5px] font-semibold text-[var(--df-text)] max-w-[175px]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate">{formatBucket(rowB)}</span>
-                          <span className="text-[9.5px] font-normal text-[var(--df-text-subtle)]">
-                            {coupling.bucketCounts.get(rowB) ?? 0}
-                          </span>
+                  {data.buckets.map((row) => (
+                    <tr key={row}>
+                      <th scope="row">
+                        <div>
+                          <span title={format(row)}>{format(row)}</span>
+                          <small title="Objects">{data.bucketCounts.get(row)}</small>
                         </div>
                       </th>
-                      {coupling.buckets.map((colB) => {
-                        const pk = `${rowB}\0${colB}`;
-                        const pair = coupling.matrix.get(pk);
-                        const isSelf = rowB === colB;
-                        if (!pair || pair.count === 0) {
-                          return (
-                            <td
-                              key={pk}
-                              className={`h-8 rounded border ${
-                                isSelf
-                                  ? "border-[var(--df-border)] bg-[var(--df-surface-2)]/35"
-                                  : "border-[var(--df-border)]/40 bg-transparent"
-                              }`}
-                            />
-                          );
-                        }
-                        const isCyc = !isSelf && cyclePairSet.has(pk);
-                        const isViol = !isSelf && violationPairSet.has(pk);
-                        const ratio = isSelf
-                          ? 0.15
-                          : Math.min(1, pair.count / Math.max(1, coupling.maxWeight));
-                        const alpha = (0.14 + ratio * 0.56).toFixed(2);
-                        const isSel = selectedPairKey === pk;
-                        return (
-                          <td key={pk}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedPairKey(isSel ? null : pk)}
-                              title={`${formatBucket(rowB)} → ${formatBucket(colB)}: ${pair.count} edge(s)`}
-                              style={{
-                                backgroundColor: isCyc
-                                  ? `rgba(244, 63, 94, ${alpha})`
-                                  : isViol
-                                    ? `rgba(245, 158, 11, ${alpha})`
-                                    : isSelf
-                                      ? "var(--df-surface-2)"
-                                      : `rgba(14, 165, 233, ${alpha})`,
-                              }}
-                              className={`w-full h-8 rounded font-mono font-bold text-[11px] flex items-center justify-center border transition-all ${
-                                isSel
-                                  ? "ring-2 ring-[var(--df-accent)] border-[var(--df-accent)] text-[var(--df-text)]"
-                                  : isCyc
-                                    ? "border-rose-500/70 text-[var(--df-text)]"
-                                    : isViol
-                                      ? "border-amber-500/70 text-[var(--df-text)]"
-                                      : "border-transparent text-[var(--df-text)]"
-                              }`}
-                            >
-                              {pair.count}
-                            </button>
-                          </td>
-                        );
-                      })}
+                      {data.buckets.map((col) => (
+                        <td key={col}>{cell(row + "\0" + col)}</td>
+                      ))}
                     </tr>
                   ))}
                 </tbody>
               </table>
             )}
           </div>
-
-          {selectedPair && (
-            <div className="px-4 py-2.5 border-t border-[var(--df-border)] bg-[var(--df-surface)] flex items-center justify-between gap-3">
-              <div className="min-w-0 text-xs">
-                <div className="font-semibold text-[var(--df-text)] truncate">
-                  {formatBucket(selectedPair.sourceBucket)} → {formatBucket(selectedPair.targetBucket)} (
-                  {selectedPair.count} edge{selectedPair.count > 1 ? "s" : ""})
-                </div>
-                <div className="text-[11px] font-mono text-[var(--df-text-subtle)] truncate">
-                  {selectedPair.edges
-                    .slice(0, 4)
-                    .map((e) => `${e.source.split(".").pop()}→${e.target.split(".").pop()}`)
-                    .join(" · ")}
-                </div>
-              </div>
+          {pair && (
+            <div className="analysis-selection">
+              <b>
+                {format(pair.sourceBucket)} → {format(pair.targetBucket)} · {quantity(pair.count, "link")}
+              </b>
               <button
-                type="button"
+                className="btn primary"
                 onClick={() =>
-                  onOpenBucketPairInGraph(
-                    axis,
-                    selectedPair.sourceBucket,
-                    selectedPair.targetBucket,
-                  )
+                  show(format(pair.sourceBucket) + " → " + format(pair.targetBucket), pair.edges)
                 }
-                className="shrink-0 h-8 px-3 rounded-lg bg-[var(--df-accent)] text-white text-xs font-medium inline-flex items-center gap-1.5 hover:opacity-95"
               >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Inspect Pair in Graph</span>
+                <Network /> Show in graph
+              </button>
+              <button className="btn icon ghost" onClick={() => setSelected("")} aria-label="Clear pair">
+                <X />
               </button>
             </div>
           )}
         </div>
-
-        {/* Right Audit Panel: Violations & Top Blast-Radius Hubs */}
-        <aside className="w-80 shrink-0 border-l border-[var(--df-border)] bg-[var(--df-surface)] flex flex-col min-h-0">
-          <div className="p-2 border-b border-[var(--df-border)] grid grid-cols-2 gap-1 bg-[var(--df-surface-2)]/50">
-            <button
-              type="button"
-              onClick={() => setAuditTab("violations")}
-              className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                auditTab === "violations"
-                  ? "bg-[var(--df-surface)] text-[var(--df-text)] shadow-sm"
-                  : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-              }`}
-            >
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-              <span>Violations ({coupling.violations.length})</span>
+        <aside className="analysis-side" aria-label="Dependency analysis">
+          <div className="line-tabs">
+            <button aria-pressed={review} onClick={() => setTab("review")}>
+              Review ({data.violations.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setAuditTab("hubs")}
-              className={`py-1.5 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                auditTab === "hubs"
-                  ? "bg-[var(--df-surface)] text-[var(--df-text)] shadow-sm"
-                  : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
-              }`}
-            >
-              <Flame className="w-3.5 h-3.5 text-rose-500" />
-              <span>Top Hubs ({coupling.topHubs.length})</span>
+            <button aria-pressed={!review} onClick={() => setTab("impact")}>
+              Top impact
             </button>
           </div>
-
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-            {auditTab === "violations" ? (
-              coupling.violations.length === 0 ? (
-                <div className="p-4 text-center text-xs text-[var(--df-text-subtle)]">
-                  No layer skips, backward flows, or cross-bucket cycles detected.
-                </div>
-              ) : (
-                coupling.violations.map((v: ArchitectureViolation) => (
+          <div className="analysis-list" key={String(review)}>
+            {review ? (
+              <>
+                <p>
+                  Checks use inferred or declared layers. Two-way links between groups can involve different
+                  objects.
+                </p>
+                {!data.violations.length && <p>No layer or two-way dependencies flagged.</p>}
+                {data.violations.map((v) => (
                   <button
+                    className="review-item"
                     key={v.id}
-                    type="button"
-                    onClick={() => onInspectViolation(v.sourceId, v.targetId)}
-                    className="w-full text-left p-2.5 rounded-xl border border-[var(--df-border)] bg-[var(--df-surface-2)]/60 hover:border-[var(--df-accent)] transition-colors space-y-1"
+                    onClick={() => {
+                      const forward = data.matrix.get(v.sourceBucket + "\0" + v.targetBucket)!.edges;
+                      const edges =
+                        v.kind === "schema_cycle"
+                          ? [...forward, ...data.matrix.get(v.targetBucket + "\0" + v.sourceBucket)!.edges]
+                          : forward.filter((e) => e.source === v.sourceId && e.target === v.targetId);
+                      show(v.title, edges);
+                    }}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`text-[9.5px] font-bold uppercase px-1.5 py-0.5 rounded inline-flex items-center gap-1 ${
-                          v.severity === "high"
-                            ? "bg-rose-500/15 text-rose-500"
-                            : "bg-amber-500/15 text-amber-500"
-                        }`}
-                      >
-                        {v.kind === "schema_cycle" && <RefreshCw className="w-2.5 h-2.5" />}
-                        {v.kind.replace("_", " ")}
-                      </span>
-                      <span className="text-[10px] font-medium text-[var(--df-accent)]">
-                        Jump to Graph →
-                      </span>
-                    </div>
-                    <div className="text-xs font-semibold text-[var(--df-text)]">{v.title}</div>
-                    <div className="text-[11px] text-[var(--df-text-subtle)]">{v.detail}</div>
+                    <span>
+                      {reviewLabels[v.kind]}
+                      <ArrowRight />
+                    </span>
+                    <b>{v.title}</b>
+                    <small>{v.detail}</small>
                   </button>
-                ))
-              )
+                ))}
+              </>
             ) : (
-              coupling.topHubs.map(({ node, blastCount }, idx) => {
-                const { classMeta } = getNodeDisplayMeta(node);
-                const maxB = coupling.topHubs[0]?.blastCount || 1;
-                const pct = Math.round((blastCount / maxB) * 100);
-                return (
-                  <button
-                    key={node.id}
-                    type="button"
-                    onClick={() => onFocusNode(node.id)}
-                    className="w-full text-left p-2 rounded-xl border border-[var(--df-border)] bg-[var(--df-surface-2)]/50 hover:border-[var(--df-accent)] transition-colors space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[10px] font-mono text-[var(--df-text-subtle)] w-4">
-                          #{idx + 1}
-                        </span>
-                        <span
-                          className="text-[9px] font-bold font-mono px-1 rounded shrink-0"
-                          style={{ backgroundColor: `${classMeta.accent}22`, color: classMeta.accent }}
-                        >
-                          {classMeta.short}
-                        </span>
-                        <span className="text-xs font-semibold text-[var(--df-text)] truncate">
-                          {node.label}
-                        </span>
+              <>
+                <p>
+                  Visible objects ranked by unique downstream objects in the full graph. Choose one to focus
+                  on its dependencies.
+                </p>
+                {!data.topHubs.length && <p>No downstream objects found.</p>}
+                {data.topHubs.map(({ node, blastCount }) => (
+                  <div key={node.id} className="analysis-item">
+                    <button title={"Focus on " + node.full_name} onClick={() => onFocusNode(node.id)}>
+                      <ObjectIcon type={node.type} />
+                      <span>
+                        {node.label}
+                        <small>{node.full_name}</small>
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[10.5px] font-mono font-bold text-[var(--df-text)] shrink-0">
-                        <Crosshair className="w-3 h-3 text-[var(--df-accent)]" />
-                        {blastCount}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-[var(--df-surface)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${pct}%`,
-                          backgroundColor: pct > 70 ? "#ef4444" : pct > 45 ? "#f97316" : "#0ea5e9",
-                        }}
-                      />
-                    </div>
-                  </button>
-                );
-              })
+                      <b>{blastCount}</b>
+                    </button>
+                  </div>
+                ))}
+              </>
             )}
           </div>
         </aside>
       </div>
-    </div>
+    </section>
   );
-};
+}

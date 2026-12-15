@@ -1,4 +1,4 @@
-import { resolveNodeLensColor } from "../lib/architectureMetrics";
+import { edgeMappingLabel } from "../lib/lineageAnalysis";
 import {
   EDGE_KIND_META,
   getNodeDisplayMeta,
@@ -7,7 +7,8 @@ import {
 } from "../lib/graphUtils";
 import { BASE_CARD_HEIGHT, type LayoutEdge, type LayoutResult } from "./layout";
 import {
-  getEdgeEndpoint,
+  cardAccent,
+  columnConnections,
   getEdgeMidpoint,
   getThemePalette,
   renderCanvasScene,
@@ -23,22 +24,9 @@ function escXml(str: string): string {
 }
 
 function edgeToSvgPath(le: LayoutEdge): string {
-  if (le.waypoints && le.waypoints.length > 0 && !le.reversed) {
-    const pts = le.waypoints;
-    const parts: string[] = [`M${le.sx},${le.sy}`];
-    const m0x = (le.sx + pts[0].x) / 2;
-    const m0y = (le.sy + pts[0].y) / 2;
-    parts.push(`Q${(le.sx + m0x) / 2},${le.sy} ${m0x},${m0y}`);
-    for (let i = 0; i < pts.length - 1; i++) {
-      const mx = (pts[i].x + pts[i + 1].x) / 2;
-      const my = (pts[i].y + pts[i + 1].y) / 2;
-      parts.push(`Q${pts[i].x},${pts[i].y} ${mx},${my}`);
-    }
-    const last = pts[pts.length - 1];
-    parts.push(`Q${last.x},${last.y} ${le.tx},${le.ty}`);
-    return parts.join(" ");
-  }
-  return `M${le.sx},${le.sy} C${le.cp1x},${le.cp1y} ${le.cp2x},${le.cp2y} ${le.tx},${le.ty}`;
+  const parts = [`M${le.sx},${le.sy}`];
+  for (const c of le.curves ?? [le]) parts.push(`C${c.cp1x},${c.cp1y} ${c.cp2x},${c.cp2y} ${c.tx},${c.ty}`);
+  return parts.join(" ");
 }
 
 export function exportLayoutToSvg(
@@ -76,6 +64,7 @@ export function exportLayoutToSvg(
 
   const allColors = new Set<string>([
     "#0ea5e9",
+    "#6681be",
     "#06b6d4",
     "#f59e0b",
     "#93c5fd",
@@ -129,7 +118,7 @@ export function exportLayoutToSvg(
     const col = inPath
       ? "#0ea5e9"
       : inTrace
-        ? "#38bdf8"
+        ? TRANSFORM_COLORS[le.edge.column_lineage?.[0]?.transform ?? ""] ?? "#6681be"
         : isUpEdge
           ? "#06b6d4"
           : isDownEdge
@@ -155,9 +144,9 @@ export function exportLayoutToSvg(
     out.push(
       `<path d="${dAttr}" fill="none" stroke="${col}" stroke-width="${sw}" opacity="${dimmed ? 0.08 : highlighted ? 0.94 : isBridged ? 0.84 : baseOpacity}"${dash} marker-end="${marker}"/>`,
     );
-    if ((weight > 1 || isBridged) && !dimmed) {
+    if ((inTrace || weight > 1 || isBridged) && !dimmed) {
       const mid = getEdgeMidpoint(le);
-      const pillTxt = weight > 1 ? String(weight) : `⇢ ${le.edge.bridged!.hops}h`;
+      const pillTxt = inTrace ? edgeMappingLabel(le.edge) : weight > 1 ? String(weight) : `⇢ ${le.edge.bridged!.hops}h`;
       const pw = Math.max(24, pillTxt.length * 7 + 10);
       out.push(
         `<rect x="${mid.x - pw / 2}" y="${mid.y - 9}" width="${pw}" height="18" rx="9" fill="${pal.cardElevated}" stroke="${col}" stroke-width="1.1"/>`,
@@ -168,17 +157,20 @@ export function exportLayoutToSvg(
     }
   }
 
+  if (!state.columnTrace && state.showColumnEdges && layout.direction === "LR") {
+    for (const edge of layout.edges) {
+      for (const { start, end, dx, color } of columnConnections(edge)) {
+        const curve = `M${start.x},${start.y} C${start.x+dx},${start.y} ${end.x-dx},${end.y} ${end.x},${end.y}`;
+        out.push(`<path d="${curve}" fill="none" stroke="${color}" stroke-width="1.55" opacity=".52"/>`);
+      }
+    }
+  }
+
   // Nodes
   for (const ln of layout.nodes) {
     const { node } = ln;
     const { classMeta, matMeta } = getNodeDisplayMeta(node);
-    const lens = state.colorLens;
-    const accent =
-      ln.isCluster && (!lens || lens === "layer" || lens === "materialization")
-        ? (ln.clusterAccent ?? classMeta.accent)
-        : lens && lens !== "layer"
-          ? resolveNodeLensColor(node, lens, state.blastRadiusMap, state.maxBlastRadius)
-          : (ln.clusterAccent ?? classMeta.accent);
+    const accent = cardAccent(ln, state);
     const isSel = selId === node.id;
     const isUp = !isSel && !!upIds?.has(node.id);
     const isDown = !isSel && !!downIds?.has(node.id);
@@ -209,6 +201,16 @@ export function exportLayoutToSvg(
     out.push(
       `<rect x="${ln.x}" y="${ln.y}" width="${ln.isCluster ? 5 : 4}" height="${ln.height}" rx="2" fill="${accent}"/>`,
     );
+    if (ln.traceMode) {
+      out.push(`<title>${escXml(node.full_name)}</title>`);
+      out.push(`<text x="${ln.x + 14}" y="${ln.y + 27}" font-size="16" font-weight="600" fill="${pal.text}">${escXml(node.label)}</text>`);
+      for (const col of ln.visibleColumns) {
+        const port = ln.columnPorts.get(col.name.toLowerCase())!;
+        out.push(`<text x="${ln.x + 14}" y="${ln.y + port.y + 4}" font-size="14" font-family="monospace" fill="${isDark ? "#99baff" : "#2654cb"}">${escXml(col.name)}</text>`);
+      }
+      out.push("</g>");
+      continue;
+    }
     const badgeLbl = ln.isCluster
       ? `CLUSTER · ${ln.clusterCount ?? ln.memberCount}`
       : isBoundary
@@ -249,25 +251,14 @@ export function exportLayoutToSvg(
     out.push(`</g>`);
   }
 
-  // Active column trace curves
-  if (state.columnTrace) {
-    for (const ce of state.columnTrace.edges) {
-      const sn = layout.nodeMap.get(ce.source);
-      const tn = layout.nodeMap.get(ce.target);
-      if (!sn || !tn) continue;
-      const sp = getEdgeEndpoint(sn, ce.source_column, "source", layout.direction);
-      const tp = getEdgeEndpoint(tn, ce.target_column, "target", layout.direction);
-      const col = TRANSFORM_COLORS[ce.transform] ?? TRANSFORM_COLORS.direct;
-      const dx = Math.max(40, Math.abs(tp.x - sp.x) * 0.48);
-      const marker = `url(#arr_${col.replace(/[^a-zA-Z0-9]/g, "")})`;
-      out.push(
-        `<path d="M${sp.x},${sp.y} C${sp.x + dx},${sp.y} ${tp.x - dx},${tp.y} ${tp.x},${tp.y}" fill="none" stroke="${col}" stroke-width="2.2" marker-end="${marker}"/>`,
-      );
-    }
-  }
-
   out.push(`</svg>`);
   return out.join("\n");
+}
+
+/** Cap the raster backing store at 64 MiB. SVG remains resolution independent. */
+export function pngScale(width: number, height: number, requested = 2) {
+  const longest = Math.max(width, height, 1);
+  return Math.min(requested, 8192 / longest, Math.sqrt(16_000_000 / Math.max(1, width * height)));
 }
 
 export async function renderLayoutToPngBlob(
@@ -278,9 +269,10 @@ export async function renderLayoutToPngBlob(
 ): Promise<Blob> {
   const w = Math.ceil(layout.width);
   const h = Math.ceil(layout.height);
+  scale = pngScale(w, h, scale);
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, w * scale);
-  canvas.height = Math.max(1, h * scale);
+  canvas.width = Math.max(1, Math.ceil(w * scale));
+  canvas.height = Math.max(1, Math.ceil(h * scale));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Unable to acquire 2D canvas context for PNG export");
 
@@ -303,7 +295,7 @@ export async function renderLayoutToPngBlob(
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
-      else reject(new Error("Canvas toBlob returned null"));
+      else reject(new Error("This device could not render the PNG. Try the vector SVG or a smaller selection."));
     }, "image/png");
   });
 }

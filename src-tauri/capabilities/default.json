@@ -7,12 +7,9 @@
   ],
   "permissions": [
     "core:default",
-    "dialog:default",
-    "fs:default",
-    "fs:allow-read-text-file",
+    "dialog:allow-open",
+    "dialog:allow-save",
     "fs:allow-write-text-file",
-    "opener:allow-default-urls",
-    "opener:allow-open-url",
-    "opener:allow-reveal-item-in-dir"
+    "fs:allow-write-file"
   ]
 }

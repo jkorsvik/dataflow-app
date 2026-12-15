@@ -1,53 +1,95 @@
-# DataFlow Desktop App
+# DataFlow
 
-A fast, zero-Python desktop & WebAssembly application for exploring **SQL**, **Denodo VQL**, and **dbt** table and column-level data lineage. Built with **Tauri v2**, a shared **Rust** workspace (`dataflow-core` native & `dataflow-wasm` WebAssembly), **React**, **TypeScript**, a custom **HiDPI Canvas 2D + Compound Sugiyama** layout engine, and **Tailwind CSS v4**.
+Explore table and column lineage from SQL, Denodo VQL and dbt files. The desktop app runs a Rust parser through Tauri. The browser uses the same core compiled to WebAssembly. Export a self-contained HTML file for a reviewer who needs neither app nor a database connection.
 
-## Features
+**Have a copy of `DataFlow.html`?** Open it in a modern browser with JavaScript and WebAssembly enabled. It contains the browser app, including the parser, six samples and the report template. You can open a file, paste SQL and export reports offline. An exported report is smaller and opens the graph it contains. Use Graph JSON for a durable snapshot, since storage for local HTML files depends on the browser and file location.
 
-- **Unified Native + WebAssembly Rust Engine (`dataflow-core` + `dataflow-wasm`)**: Runs identically inside Tauri desktop and in pure browser mode via `dataflow_wasm.wasm` with zero regex fallbacks or Python sidecars.
-- **15 SQL Dialects + Full Denodo VQL + dbt**: PostgreSQL (`pg_dump`), Snowflake, Redshift, BigQuery, DuckDB, Spark/Databricks, ClickHouse, Trino/Presto, MySQL, T-SQL, Oracle, SQLite, ANSI SQL, 4-layer Denodo VQL (`DATASOURCE`, `WRAPPER`, `BASE VIEW`, `VIEW`, `INTERFACE`, `ASSOCIATION`, `DATA_LOAD_QUERY`, `FOLDER`, `DESCRIPTION`), and dbt (`manifest.json`, Semantic Models & Metrics, `dbt_project.yml` directories, YAML/CSV schemas, Jinja `{% set %}`/kwargs).
-- **Column-Level Lineage & Path Tracing**: Click any inline card column or Inspector column row to trace multi-hop upstream/downstream transforms (`direct`, `expression`, `aggregation`, `join_key`), or `Shift+Click` two nodes to highlight all directed paths between them.
-- **HiDPI Canvas 2D + Compound Sugiyama Studio**:
-  - 3-tier semantic zoom, collapsible schema swimlane containers, `LR`/`TB` layout toggle, and interactive minimap navigation
-  - `⌘K` / `Ctrl+K` fuzzy search, `F` focus isolation, `0` fit view, and `Ctrl+\` Zen canvas mode
-  - 3-tab Inspector (`Overview`, searchable `Columns` with `PK`/`FK` & click-to-trace, syntax-highlighted `SQL`)
-  - `DROP` simulation with downstream blast-radius impact and reverse-topological `.sql` generation
-  - Single-file zero-CDN [`viewer.html`](src-tauri/templates/viewer.html) built via `vite-plugin-singlefile`, plus exports to Vector SVG, 2× HiDPI PNG, Mermaid, and Schema v2.1 JSON
+## Take a two-minute tour
 
-## Prerequisites
+1. On the home screen, choose **Trace gmv_usd**. The example opens a real Snowflake graph.
+2. Expand the first upstream **Aggregation**. Check `SUM(f.amount_usd)` in the materialized view definition. Choose **Trace from here** to follow a source field.
+3. Press `Esc` to return. Select `mv_daily_gmv`, then press `I`. Choose **Upstream**, filter to indirect links and search for `raw`. Four objects match. Follow a path, return to your filters, or export the four rows as CSV.
+4. Choose **Export → Graph JSON**. Change the source in your editor, reopen it and choose **Compare**. Select the earlier JSON to distinguish direct changes from possible downstream effects.
 
-- [Rust](https://www.rust-lang.org/tools/install) (stable, plus `rustup target add wasm32-unknown-unknown`)
-- [Bun](https://bun.sh/) (v1.1+)
-- Platform Tauri prerequisites (e.g., WebKitGTK + GTK3 on Linux, Xcode CLT on macOS, WebView2 + VS Build Tools on Windows)
+[Research and design decisions](docs/lineage-research.md) explains the evidence behind these workflows and where the analysis stops.
 
-## Quick Start
+## Test the Windows candidate
 
-```bash
-bun install
+The home screen displays the app version. For this candidate it should read **v1.2.0-rc.1**. On Windows 10 or 11 x64, download **DataFlow-windows-x64** from the matching [CI run](https://github.com/jkorsvik/dataflow-app/actions/workflows/ci.yml). Extract the ZIP and choose either the setup EXE or the MSI. Both install the same app. It uses Microsoft Edge WebView2. These test packages are unsigned and Windows can warn about an unknown publisher. Check the SHA-256 against the run before installing.
+
+If you have a previous build, export important work as Graph JSON and test on a separate Windows profile or VM. The package retains the existing application identifier and can replace a previous installation. Uninstall this candidate before moving to the final release. To test without installing anything, open **DataFlow.html** from **DataFlow-portable**.
+
+CI tests the Rust parser, installs the setup EXE on Windows, exercises the installed WebView2 trace and SQL input, and checks that the MSI contains the executable. The MSI check uses administrative extraction. Linux CI runs the browser and offline checks. Manual release runs build artifacts only. Tag pushes must match the manifest versions and pass verification before creating a new release. Candidate tags are marked as prereleases. For a stable version, remove the numeric WiX override used for `rc.1`.
+
+## Open your own project
+
+The 13 SQL dialect choices are PostgreSQL, Snowflake, Redshift, BigQuery, DuckDB, Spark / Databricks, ClickHouse, Trino / Presto, MySQL, T-SQL, Oracle, SQLite and ANSI SQL. Denodo VQL and dbt have separate parsing modes. Auto detection is a starting point. Select the dialect explicitly if the result looks wrong.
+
+| Input or task | Desktop | Browser | Downloaded HTML |
+| --- | --- | --- | --- |
+| SQL, VQL, dbt SQL or a dbt manifest | Open, drop or paste | Open, drop or paste | Embedded graph only |
+| Project directory or multiple files | Open locally | Open a single file such as a compiled manifest | Embedded graph only |
+| Compare with an earlier version | Source file, saved workspace or Graph JSON | Source file, saved workspace or Graph JSON | Graph JSON |
+| Save and share | Local workspace, HTML, JSON, Mermaid, SVG, PNG and report CSV | Same options through browser storage and downloads | JSON, Mermaid, SVG, PNG and report CSV |
+
+A dbt manifest can carry owners, exposures, semantic models, metrics and compiled SQL. A project or template alone may lack the evidence needed to resolve a macro or field. Inspect the coverage count and warnings under **Objects**. “Mapped” means a link has at least one column mapping. It does not guarantee that every expression was resolved.
+
+## Navigate and review
+
+- **Find** with `Ctrl+K`, `⌘K` or `/`. Search object and column names, SQL, descriptions, owners and tags. Select a field to trace it. Selectors such as `schema:gold` and `owner:finance` narrow the graph.
+- **Explore** with the object list, arrow keys on the graph, `+` / `−`, `0` to fit, and `F` to focus a selection. Use `Enter` to expand a selected group, `Shift+Enter` to isolate it, or `Shift+click` a second object to show directed paths. Use `Ctrl+\` to hide panels and `Esc` to leave temporary views.
+- **Inspect** the Matrix by schema, database or domain, or check direct links between groups in Coupling. Choose a cell or pair to see the underlying objects. A two-way relationship between groups may involve different objects.
+- **Assess impact** with `I`. The report considers the loaded graph, including visually hidden objects. CSV follows the report filters. Column traces follow recorded mappings only.
+- **Compare** snapshots by object ID, including definitions, metadata, incoming links, column mappings and column types. A changed ID can appear as an addition and a removal. Downstream impact is an object-level estimate. No row data is queried. SQL comparison is textual.
+- **Simulate DROP** by marking an object and reviewing the generated text. DataFlow never runs the statements. Dependents are opt-in. Review identifiers and ordering before use. Database-side `CASCADE` can affect objects absent from the input.
+
+## Privacy and sharing
+
+Parsing and comparison run locally. Recent projects stay in memory for the session. **Save workspace locally** stores a snapshot with SQL, metadata, filters, view and selection in browser or WebView storage. Simulated edits are excluded. Remove a saved workspace from Home, or reopen the source to pick up changes.
+
+**Full HTML and JSON include hidden objects, available definitions and metadata.** For a smaller disclosure, enable **Structure only** before exporting HTML or JSON. It omits source paths, definitions, descriptions, folders, tags, custom metadata and original warning text. Object and column names, identifiers, types, key flags and relationships remain visible. This is not anonymization. Review images, Mermaid diagrams and CSV files separately. Use the [Python CLI](https://github.com/jkorsvik/dataflow-generator) with `--focus` to share a smaller graph.
+
+## Development
+
+Install Node.js 22.12+ or 24 for the Vite and Vitest commands, [Bun](https://bun.sh), [Rust stable](https://www.rust-lang.org/tools/install) and the WebAssembly target. Desktop builds also require the [Tauri platform prerequisites](https://v2.tauri.app/start/prerequisites/). Linux packages are listed in the [CI workflow](.github/workflows/ci.yml).
+
+```sh
+rustup target add wasm32-unknown-unknown
+bun install --frozen-lockfile
 bun run build:wasm
-bun run tauri dev
+bun run dev --host 127.0.0.1
 ```
 
-Or build the desktop bundle in one command:
+Use `bun run tauri dev` instead of the Vite command to start the desktop app. To rebuild the exported viewer, run the following from this repository. The last two commands assume adjacent checkouts.
 
-```bash
-bun run build:wasm && bun run build:viewer && cp dist-viewer/viewer.html src-tauri/templates/viewer.html
-bun run tauri build
+```sh
+bun run build:viewer
+cp dist-viewer/viewer.html src-tauri/templates/viewer.html
+cp dist-viewer/viewer.html ../dataflow-generator/src/data_flow_generator/templates/viewer.html
+(cd ../dataflow-generator && uv run --locked dataflow build examples/denodo_enterprise.vql -o example/index.html)
 ```
 
-Run the frontend studio standalone in a browser (powered by `public/dataflow_wasm.wasm`):
+The viewer embeds its fonts and license notices. The build checks template markers and embedded resources. Rebuild the app and Python package after synchronizing the template. Build the desktop executable with `bun run tauri build --no-bundle` or use `bun run tauri build` for platform installers.
 
-```bash
-bun run build:wasm && bun run dev
-```
+### Single-file browser app
+
+After `bun run build:wasm`, run `bun run build:portable` to produce `dist-portable/DataFlow.html`. It embeds the viewer from `src-tauri/templates/viewer.html`. Refresh that template first when editing the viewer. The browser build served by Vite loads the parser and export template as separate assets.
+
+With Python Playwright and Chromium available, run `python scripts/smoke.py --portable` without starting a server. It loads the file contents with networking disabled, exercises SQL and JSON input, exports a report and reopens it in a fresh browser context.
+
+The header, browser tab and desktop icons share `src/brand.svg`. To refresh the desktop assets, run `bun run tauri icon src/brand.svg -o dist-icons` and copy the corresponding desktop files into `src-tauri/icons`. The CLI also generates mobile assets.
 
 ## Verification
 
-```bash
-bun run build:wasm
-bun run build:viewer
+```sh
+bun scripts/check-release.ts
 bun run typecheck
 bun run test
 bun run build
-cd src-tauri && cargo test --workspace && cargo clippy --workspace --all-targets -- -D warnings
+(cd src-tauri && cargo test --locked --workspace && cargo clippy --locked --workspace --all-targets -- -D warnings)
 ```
+
+- Run `VITE_BENCHMARK=1 bun run test` to include timings for five grouping configurations on a synthetic 1,000-object warehouse. This measures layout, excluding parsing and browser painting.
+- After `uv sync --locked --dev` in the adjacent generator, run `bun scripts/check-parity.ts ../dataflow-generator`. It compares dialects, typed objects, named columns, typed dependencies, column mappings and snapshot changes on the Snowflake, BigQuery and Denodo examples. A small sales query checks an aggregation and a renamed field across all 13 SQL dialect settings.
+- Run `python scripts/smoke.py --built` to test the production browser build on a temporary loopback server. Set `AXE_CORE=node_modules/axe-core/axe.min.js` for accessibility scans.
+- With Vite on port 1420 and Python Playwright and Chromium available, run `python scripts/smoke.py ../dataflow-generator/example/index.html`. Set `DATAFLOW_URL` or `CHROMIUM` to override defaults. Set `AXE_CORE` to a local `axe.min.js` to include automated WCAG checks. The script opens downloads with networking disabled and can check additional HTML paths.

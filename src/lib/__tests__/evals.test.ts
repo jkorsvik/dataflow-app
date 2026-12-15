@@ -304,6 +304,9 @@ describe("multi-level architecture quantitative evaluation suite", () => {
       });
       const elapsedMs = performance.now() - t0;
 
+      if (import.meta.env.VITE_BENCHMARK) {
+        console.info(`1,000 objects · ${cfg.mode} ${cfg.folderDepth ?? ""} · ${elapsedMs.toFixed(1)} ms`);
+      }
       expect(elapsedMs).toBeLessThan(1000);
       expect(layout.nodes.length).toBeGreaterThan(0);
       expect(layout.nodes.every((n) => n.isCluster)).toBe(true);

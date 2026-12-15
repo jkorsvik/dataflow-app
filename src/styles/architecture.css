@@ -1,0 +1,121 @@
+.report-host:not([hidden]), .analysis-view, .analysis-content, .analysis-side {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.analysis-view { font-size: 13px; }
+.analysis-options, .analysis-selection, .analysis-head, .analysis-hint, .analysis-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.analysis-options, .analysis-selection {
+  flex-wrap: wrap;
+  padding: 13px 18px;
+  background: var(--df-surface);
+  border-bottom: 1px solid var(--df-border);
+}
+.analysis-options h2 { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 620; margin-right: 6px; }
+.analysis-options h2 svg { color: var(--df-accent); width: 18px; }
+.analysis-options > span, .analysis-hint, .analysis-list p { font-size: 12px; color: var(--df-text-subtle); }
+.analysis-options > .btn { margin-left: auto; }
+.analysis-options .inline-search { max-width: 220px; }
+.analysis-body { flex: 1; min-height: 0; display: flex; }
+.analysis-hint { flex-wrap: wrap; gap: 5px 14px; padding: 15px 20px 6px; }
+.analysis-hint span { display: inline-flex; gap: 5px; align-items: center; }
+.analysis-hint svg, .architecture-table svg { width: 14px; height: 14px; color: var(--df-accent); }
+.analysis-scroll { overflow: auto; min-height: 0; flex: 1; padding: 2px 14px 14px; }
+.architecture-table { border-spacing: 5px; border-collapse: separate; width: 100%; max-width: 1200px; text-align: left; }
+.architecture-table th {
+  background: var(--df-surface);
+  border: 1px solid var(--df-border);
+  padding: 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 580;
+  min-width: 142px;
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  overflow-wrap: anywhere;
+}
+.architecture-table th:first-child { top: auto; left: 0; min-width: 150px; }
+.architecture-table thead th:first-child { top: 0; z-index: 2; color: var(--df-text-subtle); }
+.architecture-table th div, .architecture-table b { display: flex; align-items: center; gap: 7px; }
+.architecture-table th span, .architecture-table td small { max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.architecture-table th small { margin-left: auto; }
+.architecture-table small { display: block; font-weight: 490; color: var(--df-text-muted); font-size: 11.5px; }
+.architecture-table i, .analysis-hint i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--df-warning); flex-shrink: 0; }
+.architecture-table td > span, .architecture-table button {
+  display: block;
+  width: 100%;
+  height: 68px;
+  font-size: 15px;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+  padding: 8px 12px;
+  border: 1px solid var(--df-border);
+  border-radius: 8px;
+}
+.architecture-table td > span { border-style: dashed; text-align: center; align-content: center; color: var(--df-text-subtle); }
+.architecture-table button[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--df-accent); }
+.architecture-table button:hover, .architecture-table button[data-linked=true] { border-color: var(--df-accent); }
+.coupling-table th { min-width: 106px; text-align: center; }
+.coupling-table th:first-child { text-align: left; }
+.coupling-table td > span, .coupling-table button { text-align: center; height: 47px; font-size: 14px; font-weight: 580; }
+.coupling-table button { position: relative; }
+.coupling-table button i { position: absolute; right: 6px; top: 6px; }
+.analysis-selection { border-top: 1px solid var(--df-border); border-bottom: none; }
+.analysis-selection b { margin-right: auto; font-weight: 550; overflow-wrap: anywhere; }
+.analysis-side { flex: 0 0 295px; background: var(--df-surface); border-left: 1px solid var(--df-border); }
+.analysis-head { padding: 9px 12px 9px 16px; justify-content: space-between; border-bottom: 1px solid var(--df-border); overflow-wrap: anywhere; }
+.analysis-head h3 { font-weight: 600; }
+.analysis-list { padding: 14px; overflow-y: auto; min-height: 0; }
+.analysis-list p { margin: 0 3px 12px; }
+.analysis-list > .btn.primary { width: 100%; margin-bottom: 12px; }
+.analysis-item { gap: 2px; padding: 2px; border-radius: 7px; }
+.analysis-item:hover, .analysis-item:has([aria-pressed=true]) { background: var(--df-surface-2); }
+.analysis-item > button:first-child {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  gap: 9px;
+  font-weight: 550;
+  padding: 8px 5px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.analysis-item b { margin-left: auto; font-weight: 600; color: var(--df-accent); }
+.analysis-list small { display: block; font-weight: 430; color: var(--df-text-subtle); font-size: 11.5px; }
+.review-item { display: block; width: 100%; border: 1px solid var(--df-border); text-align: left; padding: 10px; border-radius: 10px; margin-bottom: 9px; overflow-wrap: anywhere; }
+.review-item:hover { border-color: var(--df-accent); }
+.review-item b { font-weight: 580; display: block; margin: 5px 0; }
+.review-item span { display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--df-warning); font-weight: 550; }
+.review-item svg { width: 15px; height: 15px; }
+@container (max-width: 860px) {
+  .analysis-body { flex-direction: column; }
+  .analysis-side { flex: 0 0 40%; border-left: none; border-top: 1px solid var(--df-border); }
+  .analysis-options { padding: 8px 10px; gap: 7px; }
+  .analysis-options .inline-search { flex: 1 1 140px; }
+  .analysis-scroll { padding: 0 5px 6px; }
+  .analysis-hint { padding: 8px 10px 3px; }
+  .architecture-table th { min-width: 115px; }
+  .architecture-table th:first-child { min-width: 95px; max-width: 137px; }
+  .analysis-selection { padding: 6px 10px; gap: 6px; }
+}
+@container (max-width: 540px) {
+  .analysis-options { max-height: 115px; overflow: auto; }
+  .analysis-options h2 { font-size: 13px; }
+  .analysis-options .control { margin-left: auto; }
+  .analysis-options > span { display: none; }
+  .analysis-hint { display: none; }
+  .analysis-content { min-height: 178px; }
+  .analysis-body { overflow: auto; }
+  .analysis-side { flex-basis: max(180px, 40%); }
+  .analysis-selection { max-height: 88px; overflow: auto; }
+  .analysis-selection b { max-width: 47%; font-size: 12px; }
+}
