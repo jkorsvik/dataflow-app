@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  browser:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,17 +35,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install Tauri Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf pkg-config libssl-dev
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          components: clippy
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+          key: browser
       - name: Verify browser, viewer template and portable build
         run: |
           bun install --frozen-lockfile
@@ -66,18 +62,45 @@ jobs:
           python -m pip install playwright==1.62.0
           python scripts/smoke.py --built
           python scripts/smoke.py --portable
-      - name: Run Rust clippy and workspace tests
-        working-directory: src-tauri
-        run: |
-          cargo clippy --workspace --locked --all-targets -- -D warnings
-          cargo test --workspace --locked
-      - name: Build Linux application
-        run: bun run tauri build --ci --no-bundle -- --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: DataFlow-portable
           path: dist-portable/DataFlow.html
           if-no-files-found: error
+
+  verify:
+    needs: browser
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.3.14"
+      - name: Install Tauri Linux dependencies
+        timeout-minutes: 12
+        run: |
+          opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf pkg-config libssl-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+      - name: Build Linux application
+        run: |
+          bun install --frozen-lockfile
+          bun run tauri build --ci --no-bundle -- --locked
+      - name: Run Rust clippy and workspace tests
+        working-directory: src-tauri
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          cargo test --workspace --locked
 
   windows:
     runs-on: windows-latest
@@ -173,7 +196,7 @@ jobs:
         run: python scripts/smoke_windows.py "$env:DATAFLOW_EXE"
 
   edge:
-    needs: verify
+    needs: browser
     runs-on: windows-latest
     timeout-minutes: 10
     env:
