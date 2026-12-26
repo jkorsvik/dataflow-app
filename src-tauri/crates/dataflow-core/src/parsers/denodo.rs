@@ -1608,16 +1608,79 @@ impl DenodoParser {
             return;
         }
 
-        let mut is_view = false;
-        let mut is_table = false;
-        if tokens[pos].is_kw("INTERFACE") {
+        // CREATE [OR REPLACE] [VQL] PROCEDURE <name> ...
+        if tokens[pos].is_kw("VQL") && pos + 1 < n && tokens[pos + 1].is_kw("PROCEDURE") {
             pos += 1;
         }
-        if pos < n && tokens[pos].is_kw("VIEW") {
+        if tokens[pos].is_kw("PROCEDURE") {
+            pos += 1;
+            let (parts, mut header_end) = read_dotted_ident(tokens, pos);
+            if parts.is_empty() {
+                return;
+            }
+            if header_end < n && tokens[header_end].is_sym("(") {
+                if let Some(end_p) = match_paren_tokens(tokens, header_end) {
+                    header_end = end_p + 1;
+                }
+            }
+            let folders = self.extract_kv_string(tokens, "FOLDER");
+            let descs = self.extract_kv_string(tokens, "DESCRIPTION");
+            let proc_id = self.register_node(
+                &parts.join("."),
+                NodeType::Procedure,
+                false,
+                Some(raw_stmt.to_string()),
+                folders.last().map(|s| s.trim().to_string()).unwrap_or_default(),
+                descs.last().map(|s| s.trim().to_string()).unwrap_or_default(),
+                Vec::new(),
+                true,
+            );
+            let proc_db = self
+                .nodes
+                .get(&proc_id)
+                .map(|nd| nd.database.clone())
+                .unwrap_or_default();
+            if let Some(nd) = self.nodes.get_mut(&proc_id) {
+                nd.metadata
+                    .insert("materialized".to_string(), serde_json::Value::String("procedure".to_string()));
+            }
+            for k in header_end..n {
+                if tokens[k].is_kw("SELECT") {
+                    let _ = self.parse_query_tokens(&tokens[k..], &proc_id, &proc_db, &HashMap::new(), true);
+                    break;
+                }
+            }
+            return;
+        }
+
+        let mut is_view = false;
+        let mut is_table = false;
+        let mut is_summary = false;
+        let mut mat_mod = String::new();
+        if tokens[pos].is_kw("SUMMARY") {
+            is_summary = true;
+            mat_mod = "summary".to_string();
+            pos += 1;
+        } else if tokens[pos].is_kw("INTERFACE") {
+            pos += 1;
+            if pos < n && tokens[pos].is_kw("VIEW") {
+                is_view = true;
+                mat_mod = "interface_view".to_string();
+                pos += 1;
+            }
+        } else if pos < n && tokens[pos].is_kw("VIEW") {
             is_view = true;
+            mat_mod = "view".to_string();
             pos += 1;
         } else {
-            while pos < n && matches!(tokens[pos].lower().as_str(), "materialized" | "external" | "temporary" | "temp") {
+            while pos < n && matches!(tokens[pos].lower().as_str(), "materialized" | "external" | "temporary" | "temp" | "remote") {
+                match tokens[pos].lower().as_str() {
+                    "materialized" => mat_mod = "materialized_table".to_string(),
+                    "external" => mat_mod = "external_table".to_string(),
+                    "temporary" | "temp" => mat_mod = "temp_table".to_string(),
+                    "remote" => mat_mod = "remote_table".to_string(),
+                    _ => {}
+                }
                 pos += 1;
             }
             if pos < n && tokens[pos].is_kw("TABLE") {
@@ -1625,7 +1688,7 @@ impl DenodoParser {
                 pos += 1;
             }
         }
-        if !is_view && !is_table {
+        if !is_view && !is_table && !is_summary {
             return;
         }
 
@@ -1685,9 +1748,11 @@ impl DenodoParser {
             })
             .collect();
 
-        let target_type = if is_view {
+        let target_type = if is_summary {
+            NodeType::DynamicTable
+        } else if is_view {
             NodeType::View
-        } else if !distinct_wrappers.is_empty() && dlq_vals.is_empty() {
+        } else if mat_mod.is_empty() && !distinct_wrappers.is_empty() && dlq_vals.is_empty() {
             NodeType::BaseView
         } else {
             NodeType::Table
@@ -1705,6 +1770,36 @@ impl DenodoParser {
         );
         if target_id.is_empty() {
             return;
+        }
+        let eff_mat = if !mat_mod.is_empty() {
+            mat_mod.as_str()
+        } else if target_type == NodeType::BaseView {
+            "base_view"
+        } else {
+            ""
+        };
+        if !eff_mat.is_empty() {
+            if let Some(nd) = self.nodes.get_mut(&target_id) {
+                nd.metadata
+                    .insert("materialized".to_string(), serde_json::Value::String(eff_mat.to_string()));
+            }
+        }
+        // Detect active CACHE FULL / CACHE PARTIAL (skipping CACHE OFF / INVALIDATE)
+        let mut cache_mode = "";
+        for k in header_end..n.saturating_sub(1) {
+            if tokens[k].is_kw("CACHE") {
+                if tokens[k + 1].is_kw("FULL") {
+                    cache_mode = "full";
+                } else if tokens[k + 1].is_kw("PARTIAL") {
+                    cache_mode = "partial";
+                }
+            }
+        }
+        if !cache_mode.is_empty() {
+            if let Some(nd) = self.nodes.get_mut(&target_id) {
+                nd.metadata
+                    .insert("cache_mode".to_string(), serde_json::Value::String(cache_mode.to_string()));
+            }
         }
         let target_db = self
             .nodes

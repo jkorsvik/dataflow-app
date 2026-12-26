@@ -7,8 +7,8 @@ use regex::Regex;
 use sqlparser::ast::{
     AlterTableOperation, AssignmentTarget, ColumnDef, ColumnOption, CommentObject, CreateTable,
     Delete, Expr, FromTable, Function, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr,
-    Insert, JoinConstraint, JoinOperator, MergeAction, ObjectName, Query, Select, SelectItem,
-    SetExpr, Statement, TableConstraint, TableFactor, TableWithJoins, Use, Value,
+    Insert, JoinConstraint, JoinOperator, MergeAction, MergeInsertKind, ObjectName, Query, Select,
+    SelectItem, SetExpr, Statement, TableConstraint, TableFactor, TableWithJoins, Use, Value,
 };
 use sqlparser::dialect::{
     BigQueryDialect, ClickHouseDialect, DatabricksDialect, DuckDbDialect, GenericDialect,
@@ -67,6 +67,27 @@ fn object_parts(name: &ObjectName) -> Vec<String> {
         .collect()
 }
 
+fn strip_leading_sql_comments(mut sql: &str) -> &str {
+    loop {
+        let trimmed = sql.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("--") {
+            sql = rest.find('\n').map(|p| &rest[p + 1..]).unwrap_or("");
+        } else if let Some(rest) = trimmed.strip_prefix("/*") {
+            sql = rest.find("*/").map(|p| &rest[p + 2..]).unwrap_or("");
+        } else {
+            return trimmed;
+        }
+    }
+}
+
+fn is_procedural_create(prefix: &str) -> bool {
+    static PROC_RE: OnceLock<Regex> = OnceLock::new();
+    let re = PROC_RE.get_or_init(|| {
+        Regex::new(r"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY|SECURE|TABLE)\s+)*(?:PROCEDURE|FUNCTION|TRIGGER)\b").unwrap()
+    });
+    re.is_match(strip_leading_sql_comments(prefix))
+}
+
 fn split_sql_statements(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = content.as_bytes();
@@ -74,6 +95,8 @@ fn split_sql_statements(content: &str) -> Vec<String> {
     let mut i = 0usize;
     let mut start = 0usize;
     let mut depth = 0usize;
+    let mut begin_depth = 0usize;
+    let mut prev_word = String::new();
     let mut in_single = false;
     let mut in_double = false;
     let mut in_backtick = false;
@@ -162,16 +185,48 @@ fn split_sql_statements(content: &str) -> Vec<String> {
                 continue;
             }
         }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let w_start = i;
+            while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = content[w_start..i].to_ascii_uppercase();
+            if depth == 0 && is_procedural_create(&content[start..w_start]) {
+                if word == "BEGIN" || (word == "CASE" && prev_word != "END") {
+                    begin_depth += 1;
+                } else if word == "END" && begin_depth > 0 {
+                    // Peek next word to ignore END IF / END LOOP / END WHILE / END FOR / END REPEAT / END SWITCH
+                    let mut k = i;
+                    while k < n && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    let nw_start = k;
+                    while k < n && (bytes[k].is_ascii_alphanumeric() || bytes[k] == b'_') {
+                        k += 1;
+                    }
+                    let next_w = content[nw_start..k].to_ascii_uppercase();
+                    if !matches!(
+                        next_w.as_str(),
+                        "IF" | "LOOP" | "WHILE" | "FOR" | "REPEAT" | "SWITCH"
+                    ) {
+                        begin_depth -= 1;
+                    }
+                }
+            }
+            prev_word = word;
+            continue;
+        }
         if bytes[i] == b'(' {
             depth += 1;
         } else if bytes[i] == b')' {
             depth = depth.saturating_sub(1);
-        } else if bytes[i] == b';' && depth == 0 {
+        } else if bytes[i] == b';' && depth == 0 && begin_depth == 0 {
             let stmt = content[start..i].trim();
             if !stmt.is_empty() {
                 out.push(stmt.to_string());
             }
             start = i + 1;
+            prev_word.clear();
         }
         i += 1;
     }
@@ -1436,6 +1491,7 @@ impl SqlBuilder {
                 columns,
                 query,
                 materialized,
+                temporary,
                 comment,
                 to,
                 ..
@@ -1466,6 +1522,13 @@ impl SqlBuilder {
                     explicit_cols,
                     true,
                 );
+                if *materialized {
+                    self.set_meta(&target_id, "materialized", "materialized_view");
+                } else if *temporary {
+                    self.set_meta(&target_id, "materialized", "temp_view");
+                } else {
+                    self.set_meta(&target_id, "materialized", "view");
+                }
                 let (qcols, _) =
                     self.analyze_query(query, &target_id, &HashMap::new(), &overrides, true);
                 if !qcols.is_empty() {
@@ -1613,21 +1676,124 @@ impl SqlBuilder {
                 } else {
                     String::new()
                 };
+                if !target_id.is_empty() {
+                    self.set_meta(&target_id, "incremental_strategy", "merge");
+                    self.set_meta_if_empty(&target_id, "materialized", "incremental");
+                }
                 let mut scope = BTreeMap::new();
                 let mut ordered = Vec::new();
                 self.collect_table_factor(source, &target_id, &HashMap::new(), &mut scope, &mut ordered, true);
                 let mut sc_on = ExprScan::default();
                 self.scan_expr(on, &HashMap::new(), &mut sc_on);
+                let mut added_cols = Vec::new();
                 for clause in clauses {
                     if let Some(pred) = &clause.predicate {
                         let mut sc = ExprScan::default();
                         self.scan_expr(pred, &HashMap::new(), &mut sc);
                     }
-                    if let MergeAction::Update { assignments } = &clause.action {
-                        for a in assignments {
-                            let mut sc = ExprScan::default();
-                            self.scan_expr(&a.value, &HashMap::new(), &mut sc);
+                    match &clause.action {
+                        MergeAction::Update { assignments } => {
+                            for a in assignments {
+                                let mut sc = ExprScan::default();
+                                self.scan_expr(&a.value, &HashMap::new(), &mut sc);
+                                let tgt_col = match &a.target {
+                                    AssignmentTarget::ColumnName(n) => {
+                                        object_parts(n).last().cloned().unwrap_or_default()
+                                    }
+                                    AssignmentTarget::Tuple(v) => v
+                                        .first()
+                                        .and_then(|n| object_parts(n).last().cloned())
+                                        .unwrap_or_default(),
+                                };
+                                if !tgt_col.is_empty() && !target_id.is_empty() {
+                                    added_cols.push(ColumnInfo {
+                                        name: tgt_col.clone(),
+                                        ..Default::default()
+                                    });
+                                    let tx = if sc.has_agg {
+                                        "aggregation"
+                                    } else if sc.has_expr_ops {
+                                        "expression"
+                                    } else {
+                                        "direct"
+                                    };
+                                    for (q, c) in sc.cols {
+                                        for (sid, scol, ftx) in self.resolve_col_origins(
+                                            &scope,
+                                            &ordered,
+                                            q.as_deref(),
+                                            &c,
+                                            tx,
+                                        ) {
+                                            self.add_edge(
+                                                &sid,
+                                                &target_id,
+                                                EdgeKind::Dependency,
+                                                vec![ColumnMapping {
+                                                    source_column: scol,
+                                                    target_column: tgt_col.clone(),
+                                                    transform: ftx,
+                                                }],
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                         }
+                        MergeAction::Insert(ins_expr) => {
+                            if let MergeInsertKind::Values(vals) = &ins_expr.kind {
+                                if let Some(row) = vals.rows.first() {
+                                    for (idx, val_expr) in row.iter().enumerate() {
+                                        let Some(col_ident) = ins_expr.columns.get(idx) else {
+                                            continue;
+                                        };
+                                        let tgt_col = clean_ident(&col_ident.value);
+                                        if tgt_col.is_empty() || target_id.is_empty() {
+                                            continue;
+                                        }
+                                        added_cols.push(ColumnInfo {
+                                            name: tgt_col.clone(),
+                                            ..Default::default()
+                                        });
+                                        let mut sc = ExprScan::default();
+                                        self.scan_expr(val_expr, &HashMap::new(), &mut sc);
+                                        let tx = if sc.has_agg {
+                                            "aggregation"
+                                        } else if sc.has_expr_ops {
+                                            "expression"
+                                        } else {
+                                            "direct"
+                                        };
+                                        for (q, c) in sc.cols {
+                                            for (sid, scol, ftx) in self.resolve_col_origins(
+                                                &scope,
+                                                &ordered,
+                                                q.as_deref(),
+                                                &c,
+                                                tx,
+                                            ) {
+                                                self.add_edge(
+                                                    &sid,
+                                                    &target_id,
+                                                    EdgeKind::Dependency,
+                                                    vec![ColumnMapping {
+                                                        source_column: scol,
+                                                        target_column: tgt_col.clone(),
+                                                        transform: ftx,
+                                                    }],
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        MergeAction::Delete => {}
+                    }
+                }
+                if !added_cols.is_empty() && !target_id.is_empty() {
+                    if let Some(nd) = self.nodes.get_mut(&target_id) {
+                        nd.columns = merge_columns(&nd.columns, &added_cols);
                     }
                 }
             }
@@ -1646,16 +1812,8 @@ impl SqlBuilder {
                     Vec::new(),
                     true,
                 );
-                let stage_parts = object_parts(from_stage);
-                let stage_id = self.register_node(
-                    &stage_parts,
-                    NodeType::External,
-                    true,
-                    None,
-                    String::new(),
-                    Vec::new(),
-                    false,
-                );
+                let stage_raw = object_parts(from_stage).join(".");
+                let stage_id = self.resolve_stage_ref(&stage_raw);
                 self.add_edge(&stage_id, &target_id, EdgeKind::Dependency, Vec::new());
                 if let Some(tr) = from_transformations {
                     let mut stage_cols = Vec::new();
@@ -1741,6 +1899,863 @@ impl SqlBuilder {
         }
     }
 
+    fn set_meta(&mut self, node_id: &str, key: &str, value: &str) {
+        let trimmed = value.trim();
+        if node_id.is_empty() || trimmed.is_empty() {
+            return;
+        }
+        if let Some(nd) = self.nodes.get_mut(node_id) {
+            nd.metadata
+                .insert(key.to_string(), serde_json::Value::String(trimmed.to_string()));
+        }
+    }
+
+    fn set_meta_if_empty(&mut self, node_id: &str, key: &str, value: &str) {
+        let trimmed = value.trim();
+        if node_id.is_empty() || trimmed.is_empty() {
+            return;
+        }
+        if let Some(nd) = self.nodes.get_mut(node_id) {
+            let empty = nd
+                .metadata
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true);
+            if empty {
+                nd.metadata
+                    .insert(key.to_string(), serde_json::Value::String(trimmed.to_string()));
+            }
+        }
+    }
+
+    fn parse_ident_parts(raw: &str) -> Vec<String> {
+        let trimmed = raw.trim().trim_end_matches(';').trim();
+        let mut parts = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        for ch in trimmed.chars() {
+            match quote {
+                Some(q) => {
+                    cur.push(ch);
+                    if ch == q || (q == '[' && ch == ']') {
+                        quote = None;
+                    }
+                }
+                None => match ch {
+                    '"' | '`' | '\'' => {
+                        quote = Some(ch);
+                        cur.push(ch);
+                    }
+                    '[' => {
+                        quote = Some('[');
+                        cur.push(ch);
+                    }
+                    '.' => {
+                        let cleaned = clean_ident(&cur);
+                        if !cleaned.is_empty() {
+                            parts.push(cleaned);
+                        }
+                        cur.clear();
+                    }
+                    _ => cur.push(ch),
+                },
+            }
+        }
+        let cleaned = clean_ident(&cur);
+        if !cleaned.is_empty() {
+            parts.push(cleaned);
+        }
+        parts
+    }
+
+    fn resolve_stage_ref(&mut self, raw_stage: &str) -> String {
+        let cleaned = raw_stage.trim().trim_end_matches('/');
+        let has_at = cleaned.starts_with('@');
+        let stripped = cleaned.trim_start_matches('@');
+        let stripped_parts = Self::parse_ident_parts(stripped);
+        let stripped_full = stripped_parts.join(".").to_lowercase();
+        if !stripped_full.is_empty() {
+            if let Some(id) = self.id_lookup.get(&stripped_full).cloned() {
+                self.set_meta(&id, "materialized", "stage");
+                return id;
+            }
+            if stripped_parts.len() == 1 {
+                if let Some(cands) = self.base_index.get(&stripped_parts[0].to_lowercase()) {
+                    let stage_cands: Vec<&String> = cands
+                        .iter()
+                        .filter(|cid| {
+                            self.nodes
+                                .get(*cid)
+                                .map(|n| n.node_type == NodeType::Stage)
+                                .unwrap_or(false)
+                        })
+                        .collect();
+                    if stage_cands.len() == 1 {
+                        return stage_cands[0].clone();
+                    }
+                }
+            }
+        }
+        if has_at {
+            let label = cleaned.to_string();
+            let id = self.register_node(
+                &[label],
+                NodeType::Stage,
+                true,
+                None,
+                String::new(),
+                Vec::new(),
+                false,
+            );
+            self.set_meta(&id, "materialized", "stage");
+            id
+        } else {
+            let id = self.register_node(
+                &stripped_parts,
+                NodeType::Stage,
+                true,
+                None,
+                String::new(),
+                Vec::new(),
+                stripped_parts.len() == 1,
+            );
+            self.set_meta(&id, "materialized", "stage");
+            id
+        }
+    }
+
+    fn find_top_level_kw(sql: &str, kw: &str) -> Option<usize> {
+        let bytes = sql.as_bytes();
+        let n = bytes.len();
+        let kw_upper = kw.to_ascii_uppercase();
+        let mut i = 0usize;
+        let mut depth = 0usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut in_backtick = false;
+        let mut dollar_tag: Option<Vec<u8>> = None;
+
+        while i < n {
+            if let Some(tag) = &dollar_tag {
+                if bytes[i] == b'$' && bytes[i..].starts_with(tag) {
+                    i += tag.len();
+                    dollar_tag = None;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if in_single {
+                if bytes[i] == b'\'' {
+                    if i + 1 < n && bytes[i + 1] == b'\'' {
+                        i += 2;
+                        continue;
+                    }
+                    in_single = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_double {
+                if bytes[i] == b'"' {
+                    in_double = false;
+                }
+                i += 1;
+                continue;
+            }
+            if in_backtick {
+                if bytes[i] == b'`' {
+                    in_backtick = false;
+                }
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'-' && i + 1 < n && bytes[i + 1] == b'-' {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'/' && i + 1 < n && bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                in_single = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_double = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'`' {
+                in_backtick = true;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b'$' {
+                let mut j = i + 1;
+                while j < n && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j < n && bytes[j] == b'$' {
+                    dollar_tag = Some(bytes[i..=j].to_vec());
+                    i = j + 1;
+                    continue;
+                }
+            }
+            if bytes[i] == b'(' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if bytes[i] == b')' {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let w_start = i;
+                while i < n && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if depth == 0 && sql[w_start..i].eq_ignore_ascii_case(&kw_upper) {
+                    return Some(w_start);
+                }
+                continue;
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn extract_body_text(after_as: &str) -> String {
+        let trimmed = after_as.trim().trim_end_matches(';').trim();
+        let mut inner = trimmed.to_string();
+        // Dollar-quoted body: $$...$$ or $tag$...$tag$
+        if let Some(after_dollar) = trimmed.strip_prefix('$') {
+            if let Some(end_tag_pos) = after_dollar.find('$') {
+                let tag = &trimmed[..=end_tag_pos + 1];
+                let rest = &trimmed[tag.len()..];
+                if let Some(close_pos) = rest.find(tag) {
+                    inner = rest[..close_pos].trim().to_string();
+                }
+            }
+        } else if let Some(after_quote) = trimmed.strip_prefix('\'') {
+            // Single-quoted body: '...'
+            let mut out = String::new();
+            let chars: Vec<char> = after_quote.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if i + 1 < chars.len() && chars[i + 1] == '\'' {
+                        out.push('\'');
+                        i += 2;
+                        continue;
+                    }
+                    inner = out.trim().to_string();
+                    break;
+                }
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+        // Outer BEGIN ... END block
+        static BEGIN_END_RE: OnceLock<Regex> = OnceLock::new();
+        let re = BEGIN_END_RE.get_or_init(|| Regex::new(r"(?is)^\s*BEGIN\b(.*)\bEND\b\s*;?\s*$").unwrap());
+        if let Some(caps) = re.captures(&inner) {
+            return caps[1].trim().to_string();
+        }
+        inner
+    }
+
+    fn extract_write_target_ident(raw_stmt: &str) -> Option<String> {
+        static WRITE_RE: OnceLock<Regex> = OnceLock::new();
+        let re = WRITE_RE.get_or_init(|| {
+            Regex::new(
+                r#"(?is)^(?:MERGE\s+(?:INTO\s+)?|INSERT\s+(?:OVERWRITE\s+)?(?:INTO\s+|TABLE\s+)?|COPY\s+INTO\s+|UPDATE\s+|CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY|TRANSIENT|DYNAMIC|STREAMING|MATERIALIZED|SECURE|EXTERNAL|FOREIGN|ICEBERG|UNLOGGED|VOLATILE)\s+)*(?:TABLE|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?)([^\s(;]+)"#,
+            )
+            .unwrap()
+        });
+        let cleaned = strip_leading_sql_comments(raw_stmt);
+        re.captures(cleaned).map(|c| c[1].trim().to_string())
+    }
+
+    fn try_handle_special_ddl(&mut self, raw_stmt: &str) -> bool {
+        let cleaned = strip_leading_sql_comments(raw_stmt).trim().trim_end_matches(';').trim();
+        if cleaned.is_empty() {
+            return true;
+        }
+
+        // 1. COMMENT ON VIEW / MATERIALIZED VIEW (sqlparser 0.53 CommentObject lacks View variants)
+        static COMMENT_VIEW_RE: OnceLock<Regex> = OnceLock::new();
+        let cv_re = COMMENT_VIEW_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^COMMENT\s+ON\s+(MATERIALIZED\s+)?VIEW\s+([^\s]+)\s+IS\s+'((?:''|[^'])*)'$"#).unwrap()
+        });
+        if let Some(caps) = cv_re.captures(cleaned) {
+            let is_mat = caps.get(1).is_some();
+            let parts = Self::parse_ident_parts(&caps[2]);
+            let desc = caps[3].replace("''", "'");
+            let id = self.register_node(
+                &parts,
+                if is_mat { NodeType::MaterializedView } else { NodeType::View },
+                true,
+                None,
+                desc.clone(),
+                Vec::new(),
+                parts.len() == 1,
+            );
+            if let Some(nd) = self.nodes.get_mut(&id) {
+                nd.description = desc;
+            }
+            return true;
+        }
+
+        // 2. CREATE [OR REPLACE] [TEMP|TEMPORARY] STAGE
+        static STAGE_RE: OnceLock<Regex> = OnceLock::new();
+        let stage_re = STAGE_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY)\s+)?STAGE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = stage_re.captures(cleaned) {
+            let parts = Self::parse_ident_parts(&caps[1]);
+            let stage_id = self.register_node(
+                &parts,
+                NodeType::Stage,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&stage_id, "materialized", "stage");
+            static URL_RE: OnceLock<Regex> = OnceLock::new();
+            let url_re = URL_RE.get_or_init(|| Regex::new(r#"(?is)\bURL\s*=\s*'([^']+)'"#).unwrap());
+            if let Some(uc) = url_re.captures(cleaned) {
+                let url = uc[1].trim().to_string();
+                let ext_id = self.register_node(
+                    &[url],
+                    NodeType::External,
+                    true,
+                    None,
+                    String::new(),
+                    Vec::new(),
+                    false,
+                );
+                self.add_edge(&ext_id, &stage_id, EdgeKind::Dependency, Vec::new());
+            }
+            return true;
+        }
+
+        // 3. CREATE [OR REPLACE] STREAM ... ON (EXTERNAL TABLE|TABLE|VIEW|STAGE) <src>
+        static STREAM_RE: OnceLock<Regex> = OnceLock::new();
+        let stream_re = STREAM_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?STREAM\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)\s+ON\s+(EXTERNAL\s+TABLE|TABLE|VIEW|STAGE)\s+([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = stream_re.captures(cleaned) {
+            let parts = Self::parse_ident_parts(&caps[1]);
+            let stream_id = self.register_node(
+                &parts,
+                NodeType::Stream,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&stream_id, "materialized", "stream");
+            let on_kind = caps[2].to_ascii_uppercase();
+            let src_raw = caps[3].trim();
+            let src_id = if on_kind == "STAGE" {
+                self.resolve_stage_ref(src_raw)
+            } else {
+                let sp = Self::parse_ident_parts(src_raw);
+                let stype = if on_kind == "VIEW" {
+                    NodeType::View
+                } else {
+                    NodeType::Table
+                };
+                self.register_node(&sp, stype, true, None, String::new(), Vec::new(), sp.len() == 1)
+            };
+            self.add_edge(&src_id, &stream_id, EdgeKind::Dependency, Vec::new());
+            return true;
+        }
+
+        // 4. CREATE [OR REPLACE] TASK ... AS <body_sql>
+        static TASK_RE: OnceLock<Regex> = OnceLock::new();
+        let task_re = TASK_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?TASK\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = task_re.captures(cleaned) {
+            let parts = Self::parse_ident_parts(&caps[1]);
+            let task_id = self.register_node(
+                &parts,
+                NodeType::Task,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&task_id, "materialized", "task");
+            let (header, body) = match Self::find_top_level_kw(cleaned, "AS") {
+                Some(pos) => (&cleaned[..pos], cleaned[pos + 2..].trim()),
+                None => (cleaned, ""),
+            };
+            static SCHED_RE: OnceLock<Regex> = OnceLock::new();
+            let sched_re = SCHED_RE.get_or_init(|| Regex::new(r#"(?is)\bSCHEDULE\s*=\s*'([^']+)'"#).unwrap());
+            if let Some(sc) = sched_re.captures(header) {
+                self.set_meta(&task_id, "schedule", &sc[1]);
+            }
+            static AFTER_RE: OnceLock<Regex> = OnceLock::new();
+            let after_re = AFTER_RE.get_or_init(|| {
+                Regex::new(r#"(?is)\bAFTER\s+([^;]+?)(?:\b(?:WHEN|AS|COMMENT|WAREHOUSE|SCHEDULE|CONFIG|ALLOW_OVERLAPPING_EXECUTION|ERROR_INTEGRATION|SUSPEND_TASK_AFTER_NUM_FAILURES|USER_TASK_TIMEOUT_MS)\b|$)"#).unwrap()
+            });
+            if let Some(ac) = after_re.captures(header) {
+                for raw_parent in ac[1].split(',') {
+                    let pp = Self::parse_ident_parts(raw_parent);
+                    if !pp.is_empty() {
+                        let pid = self.register_node(
+                            &pp,
+                            NodeType::Task,
+                            true,
+                            None,
+                            String::new(),
+                            Vec::new(),
+                            pp.len() == 1,
+                        );
+                        self.add_edge(&pid, &task_id, EdgeKind::Dependency, Vec::new());
+                    }
+                }
+            }
+            static HAS_DATA_RE: OnceLock<Regex> = OnceLock::new();
+            let hd_re = HAS_DATA_RE.get_or_init(|| {
+                Regex::new(r#"(?is)SYSTEM\$STREAM_HAS_DATA\s*\(\s*'([^']+)'\s*\)"#).unwrap()
+            });
+            for cap in hd_re.captures_iter(header) {
+                let sp = Self::parse_ident_parts(&cap[1]);
+                if !sp.is_empty() {
+                    let sid = self.register_node(
+                        &sp,
+                        NodeType::Stream,
+                        true,
+                        None,
+                        String::new(),
+                        Vec::new(),
+                        sp.len() == 1,
+                    );
+                    self.add_edge(&sid, &task_id, EdgeKind::Dependency, Vec::new());
+                }
+            }
+            if !body.is_empty() {
+                static CALL_RE: OnceLock<Regex> = OnceLock::new();
+                let call_re = CALL_RE.get_or_init(|| Regex::new(r#"(?is)^CALL\s+([^\s(;]+)"#).unwrap());
+                if let Some(cc) = call_re.captures(body) {
+                    let pp = Self::parse_ident_parts(&cc[1]);
+                    if !pp.is_empty() {
+                        let pid = self.register_node(
+                            &pp,
+                            NodeType::Procedure,
+                            true,
+                            None,
+                            String::new(),
+                            Vec::new(),
+                            pp.len() == 1,
+                        );
+                        self.add_edge(&task_id, &pid, EdgeKind::Dependency, Vec::new());
+                    }
+                } else {
+                    for sub in split_sql_statements(body) {
+                        if let Some(tgt_raw) = Self::extract_write_target_ident(&sub) {
+                            let tp = Self::parse_ident_parts(&tgt_raw);
+                            if !tp.is_empty() {
+                                let tid = self.register_node(
+                                    &tp,
+                                    NodeType::Table,
+                                    true,
+                                    None,
+                                    String::new(),
+                                    Vec::new(),
+                                    tp.len() == 1,
+                                );
+                                self.add_edge(&task_id, &tid, EdgeKind::Dependency, Vec::new());
+                            }
+                        }
+                        self.process_raw_statement(&sub);
+                    }
+                }
+            }
+            return true;
+        }
+
+        // 5. CREATE [OR REPLACE] [REFRESH] (DYNAMIC TABLE | STREAMING TABLE) <name> ... AS <query>
+        static DYN_RE: OnceLock<Regex> = OnceLock::new();
+        let dyn_re = DYN_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:REFRESH\s+)?(DYNAMIC|STREAMING)\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = dyn_re.captures(cleaned) {
+            let is_streaming = caps[1].eq_ignore_ascii_case("STREAMING");
+            let mat = if is_streaming { "streaming_table" } else { "dynamic_table" };
+            let parts = Self::parse_ident_parts(&caps[2]);
+            let target_id = self.register_node(
+                &parts,
+                NodeType::DynamicTable,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&target_id, "materialized", mat);
+            if let Some(as_pos) = Self::find_top_level_kw(cleaned, "AS") {
+                let header = &cleaned[..as_pos];
+                static LAG_RE: OnceLock<Regex> = OnceLock::new();
+                let lag_re = LAG_RE.get_or_init(|| Regex::new(r#"(?is)\bTARGET_LAG\s*=\s*(?:'([^']+)'|(\w+))"#).unwrap());
+                if let Some(lc) = lag_re.captures(header) {
+                    let lag = lc.get(1).or(lc.get(2)).map(|m| m.as_str()).unwrap_or("");
+                    self.set_meta(&target_id, "target_lag", lag);
+                }
+                let query_sql = cleaned[as_pos + 2..].trim();
+                if !query_sql.is_empty() {
+                    if let Ok(mut parsed) = parse_with_dialect(query_sql, self.dialect) {
+                        if let Some(Statement::Query(q)) = parsed.pop() {
+                            let (qcols, _) =
+                                self.analyze_query(&q, &target_id, &HashMap::new(), &[], true);
+                            if !qcols.is_empty() {
+                                if let Some(nd) = self.nodes.get_mut(&target_id) {
+                                    nd.columns = merge_columns(&nd.columns, &qcols);
+                                }
+                            }
+                        }
+                    } else if let Ok(mut parsed) = parse_with_dialect(query_sql, Dialect::Ansi) {
+                        if let Some(Statement::Query(q)) = parsed.pop() {
+                            let (qcols, _) =
+                                self.analyze_query(&q, &target_id, &HashMap::new(), &[], true);
+                            if !qcols.is_empty() {
+                                if let Some(nd) = self.nodes.get_mut(&target_id) {
+                                    nd.columns = merge_columns(&nd.columns, &qcols);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        // 6. CREATE [OR REPLACE] PROCEDURE <name>(...) ... AS <body_sql>
+        static PROC_DDL_RE: OnceLock<Regex> = OnceLock::new();
+        let proc_re = PROC_DDL_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?PROCEDURE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = proc_re.captures(cleaned) {
+            let parts = Self::parse_ident_parts(&caps[1]);
+            let proc_id = self.register_node(
+                &parts,
+                NodeType::Procedure,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&proc_id, "materialized", "procedure");
+            static LANG_RE: OnceLock<Regex> = OnceLock::new();
+            let lang_re = LANG_RE.get_or_init(|| Regex::new(r#"(?is)\bLANGUAGE\s+([a-zA-Z0-9_]+)"#).unwrap());
+            let mut lang = lang_re
+                .captures(cleaned)
+                .map(|c| c[1].to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_sql_lang = lang.is_empty()
+                || matches!(lang.as_str(), "sql" | "plpgsql" | "tsql" | "plsql");
+            if is_sql_lang {
+                if let Some(as_pos) = Self::find_top_level_kw(cleaned, "AS") {
+                    let body = Self::extract_body_text(&cleaned[as_pos + 2..]);
+                    let inner_stmts = split_sql_statements(&body);
+                    let mut parsed_any = false;
+                    for sub in inner_stmts {
+                        let trimmed_sub = strip_leading_sql_comments(&sub);
+                        if trimmed_sub.is_empty() {
+                            continue;
+                        }
+                        if let Some(tgt_raw) = Self::extract_write_target_ident(trimmed_sub) {
+                            let tp = Self::parse_ident_parts(&tgt_raw);
+                            if !tp.is_empty() {
+                                let tid = self.register_node(
+                                    &tp,
+                                    NodeType::Table,
+                                    true,
+                                    None,
+                                    String::new(),
+                                    Vec::new(),
+                                    tp.len() == 1,
+                                );
+                                self.add_edge(&proc_id, &tid, EdgeKind::Dependency, Vec::new());
+                            }
+                            parsed_any = true;
+                        }
+                        self.process_raw_statement(trimmed_sub);
+                    }
+                    if lang.is_empty() && parsed_any {
+                        lang = "sql".to_string();
+                    }
+                }
+            }
+            if !lang.is_empty() {
+                self.set_meta(&proc_id, "language", &lang);
+            }
+            return true;
+        }
+
+        // 7. CREATE [OR REPLACE] [TEMP|TEMPORARY] [SECURE] [TABLE] FUNCTION | MACRO [TABLE]
+        static FUNC_DDL_RE: OnceLock<Regex> = OnceLock::new();
+        let func_re = FUNC_DDL_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:TEMP|TEMPORARY|SECURE)\s+)*(?:(TABLE)\s+)?(FUNCTION|MACRO)\s+(?:(TABLE)\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = func_re.captures(cleaned) {
+            let is_macro = caps[2].eq_ignore_ascii_case("MACRO");
+            static RETURNS_TBL_RE: OnceLock<Regex> = OnceLock::new();
+            let rt_re = RETURNS_TBL_RE.get_or_init(|| Regex::new(r"(?is)\bRETURNS\s+TABLE\b").unwrap());
+            let is_table_fn = caps.get(1).is_some()
+                || caps.get(3).is_some()
+                || rt_re.is_match(cleaned);
+            let mat = if is_macro {
+                "macro"
+            } else if is_table_fn {
+                "table_function"
+            } else {
+                "function"
+            };
+            let parts = Self::parse_ident_parts(&caps[4]);
+            let fn_id = self.register_node(
+                &parts,
+                NodeType::Function,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&fn_id, "materialized", mat);
+            static LANG_RE: OnceLock<Regex> = OnceLock::new();
+            let lang_re = LANG_RE.get_or_init(|| Regex::new(r#"(?is)\bLANGUAGE\s+([a-zA-Z0-9_]+)"#).unwrap());
+            let lang = lang_re
+                .captures(cleaned)
+                .map(|c| c[1].to_ascii_lowercase())
+                .unwrap_or_default();
+            if !lang.is_empty() {
+                self.set_meta(&fn_id, "language", &lang);
+            }
+            let is_sql_lang = lang.is_empty() || matches!(lang.as_str(), "sql" | "plpgsql" | "duckdb");
+            if is_sql_lang {
+                let body_opt = Self::find_top_level_kw(cleaned, "AS")
+                    .or_else(|| Self::find_top_level_kw(cleaned, "RETURN"))
+                    .map(|p| {
+                        let skip = if cleaned[p..].to_ascii_uppercase().starts_with("RETURN") {
+                            6
+                        } else {
+                            2
+                        };
+                        Self::extract_body_text(&cleaned[p + skip..])
+                    });
+                if let Some(body) = body_opt {
+                    let b = body.trim().trim_end_matches(';').trim();
+                    let upper_b = b.to_ascii_uppercase();
+                    if upper_b.starts_with("SELECT")
+                        || upper_b.starts_with("WITH")
+                        || upper_b.starts_with("(SELECT")
+                        || upper_b.starts_with("(WITH")
+                        || upper_b.contains(" FROM ")
+                    {
+                        let inner_q = if b.starts_with('(') && b.ends_with(')') {
+                            &b[1..b.len() - 1]
+                        } else {
+                            b
+                        };
+                        if let Ok(mut parsed) = parse_with_dialect(inner_q, self.dialect) {
+                            if let Some(Statement::Query(q)) = parsed.pop() {
+                                let _ = self.analyze_query(&q, &fn_id, &HashMap::new(), &[], true);
+                            }
+                        } else if let Ok(mut parsed) = parse_with_dialect(inner_q, Dialect::Ansi) {
+                            if let Some(Statement::Query(q)) = parsed.pop() {
+                                let _ = self.analyze_query(&q, &fn_id, &HashMap::new(), &[], true);
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+
+        // 8. CREATE [OR REPLACE] SECURE [MATERIALIZED] VIEW <name> AS <query>
+        static SEC_VIEW_RE: OnceLock<Regex> = OnceLock::new();
+        let sec_re = SEC_VIEW_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^(CREATE\s+(?:OR\s+REPLACE\s+)?)(SECURE\s+)((?:MATERIALIZED\s+)?VIEW\b.*)$"#).unwrap()
+        });
+        if let Some(caps) = sec_re.captures(cleaned) {
+            let is_mat = caps[3].to_ascii_uppercase().starts_with("MATERIALIZED");
+            let normalized = format!("{}{}", &caps[1], &caps[3]);
+            static NAME_RE: OnceLock<Regex> = OnceLock::new();
+            let nm_re = NAME_RE.get_or_init(|| Regex::new(r#"(?is)^(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap());
+            let target_id = if let Some(nc) = nm_re.captures(&caps[3]) {
+                let parts = Self::parse_ident_parts(&nc[1]);
+                self.register_node(
+                    &parts,
+                    if is_mat { NodeType::MaterializedView } else { NodeType::View },
+                    false,
+                    Some(raw_stmt.to_string()),
+                    String::new(),
+                    Vec::new(),
+                    true,
+                )
+            } else {
+                String::new()
+            };
+            self.process_normalized_statement(&normalized, raw_stmt);
+            if !target_id.is_empty() {
+                self.set_meta(
+                    &target_id,
+                    "materialized",
+                    if is_mat { "materialized_view" } else { "secure_view" },
+                );
+                self.set_meta(&target_id, "secure", "true");
+            }
+            return true;
+        }
+
+        // 9. CREATE [OR REPLACE] (FOREIGN|ICEBERG|UNLOGGED) TABLE <name> ...
+        static SPEC_TBL_RE: OnceLock<Regex> = OnceLock::new();
+        let st_re = SPEC_TBL_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^(CREATE\s+(?:OR\s+REPLACE\s+)?)(FOREIGN|ICEBERG|UNLOGGED)\s+(TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+).*)$"#).unwrap()
+        });
+        if let Some(caps) = st_re.captures(cleaned) {
+            let modifier = caps[2].to_ascii_lowercase();
+            let mat = match modifier.as_str() {
+                "foreign" => "foreign_table",
+                "iceberg" => "iceberg_table",
+                _ => "unlogged_table",
+            };
+            let parts = Self::parse_ident_parts(&caps[4]);
+            let target_id = self.register_node(
+                &parts,
+                NodeType::Table,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&target_id, "materialized", mat);
+            if modifier == "foreign" {
+                static SRV_RE: OnceLock<Regex> = OnceLock::new();
+                let srv_re = SRV_RE.get_or_init(|| Regex::new(r#"(?is)\bSERVER\s+([^\s(;]+)"#).unwrap());
+                if let Some(sc) = srv_re.captures(cleaned) {
+                    self.set_meta(&target_id, "foreign_server", &clean_ident(&sc[1]));
+                }
+            }
+            self.attach_location_dep(cleaned, &target_id);
+            let normalized = format!("{}{}", &caps[1], &caps[3]);
+            // Strip trailing FDW SERVER ... OPTIONS (...) if needed for AST column parse
+            static STRIP_SRV_RE: OnceLock<Regex> = OnceLock::new();
+            let strip_srv_re = STRIP_SRV_RE.get_or_init(|| Regex::new(r#"(?is)\s+SERVER\s+[^\s(;]+.*$"#).unwrap());
+            let norm_clean = strip_srv_re.replace(&normalized, "").to_string();
+            self.process_normalized_statement(&norm_clean, raw_stmt);
+            return true;
+        }
+
+        // 10. CREATE [OR REPLACE] EXTERNAL TABLE ... LOCATION @stage|'s3://...' fallback
+        static EXT_TBL_RE: OnceLock<Regex> = OnceLock::new();
+        let ext_re = EXT_TBL_RE.get_or_init(|| {
+            Regex::new(r#"(?is)^CREATE\s+(?:OR\s+REPLACE\s+)?EXTERNAL\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)"#).unwrap()
+        });
+        if let Some(caps) = ext_re.captures(cleaned) {
+            let parts = Self::parse_ident_parts(&caps[1]);
+            let target_id = self.register_node(
+                &parts,
+                NodeType::Table,
+                false,
+                Some(raw_stmt.to_string()),
+                String::new(),
+                Vec::new(),
+                true,
+            );
+            self.set_meta(&target_id, "materialized", "external_table");
+            self.attach_location_dep(cleaned, &target_id);
+            self.process_normalized_statement(cleaned, raw_stmt);
+            return true;
+        }
+
+        false
+    }
+
+    fn attach_location_dep(&mut self, sql: &str, target_id: &str) {
+        static LOC_RE: OnceLock<Regex> = OnceLock::new();
+        let loc_re = LOC_RE.get_or_init(|| {
+            Regex::new(r#"(?is)\bLOCATION\s*=?\s*(@[\w."'`/\-]+|'[^']+')"#).unwrap()
+        });
+        if let Some(lc) = loc_re.captures(sql) {
+            let raw_loc = lc[1].trim();
+            if raw_loc.starts_with('@') {
+                let stage_id = self.resolve_stage_ref(raw_loc);
+                self.add_edge(&stage_id, target_id, EdgeKind::Dependency, Vec::new());
+            } else {
+                let url = raw_loc.trim_matches('\'').trim().to_string();
+                if !url.is_empty() {
+                    let ext_id = self.register_node(
+                        &[url],
+                        NodeType::External,
+                        true,
+                        None,
+                        String::new(),
+                        Vec::new(),
+                        false,
+                    );
+                    self.add_edge(&ext_id, target_id, EdgeKind::Dependency, Vec::new());
+                }
+            }
+        }
+    }
+
+    fn process_normalized_statement(&mut self, normalized: &str, raw_stmt: &str) {
+        if let Ok(stmts) = parse_with_dialect(normalized, self.dialect) {
+            for s in stmts {
+                self.process_statement(&s, raw_stmt);
+            }
+        } else if let Ok(stmts) = parse_with_dialect(normalized, Dialect::Ansi) {
+            for s in stmts {
+                self.process_statement(&s, raw_stmt);
+            }
+        }
+    }
+
+    fn process_raw_statement(&mut self, raw: &str) {
+        if self.try_handle_special_ddl(raw) {
+            return;
+        }
+        match parse_with_dialect(raw, self.dialect) {
+            Ok(stmts) => {
+                for s in stmts {
+                    self.process_statement(&s, raw);
+                }
+            }
+            Err(e) => {
+                if let Ok(stmts) = parse_with_dialect(raw, Dialect::Ansi) {
+                    for s in stmts {
+                        self.process_statement(&s, raw);
+                    }
+                } else {
+                    self.warnings.push(format!("Statement skipped: {e}"));
+                }
+            }
+        }
+    }
+
     fn process_create_table(&mut self, ct: &CreateTable, raw_stmt: &str) {
         let parts = object_parts(&ct.name);
         let desc = ct
@@ -1757,6 +2772,33 @@ impl SqlBuilder {
             Vec::new(),
             true,
         );
+        if ct.external {
+            self.set_meta(&target_id, "materialized", "external_table");
+        } else if ct.transient {
+            self.set_meta(&target_id, "materialized", "transient_table");
+        } else if ct.temporary || ct.volatile {
+            self.set_meta(&target_id, "materialized", "temp_table");
+        }
+        if let Some(loc) = &ct.location {
+            let loc_clean = loc.trim();
+            if !loc_clean.is_empty() {
+                if loc_clean.starts_with('@') {
+                    let stage_id = self.resolve_stage_ref(loc_clean);
+                    self.add_edge(&stage_id, &target_id, EdgeKind::Dependency, Vec::new());
+                } else {
+                    let ext_id = self.register_node(
+                        &[loc_clean.to_string()],
+                        NodeType::External,
+                        true,
+                        None,
+                        String::new(),
+                        Vec::new(),
+                        false,
+                    );
+                    self.add_edge(&ext_id, &target_id, EdgeKind::Dependency, Vec::new());
+                }
+            }
+        }
         let mut cols: Vec<ColumnInfo> = ct
             .columns
             .iter()
@@ -1793,6 +2835,18 @@ impl SqlBuilder {
             Vec::new(),
             true,
         );
+        static UPSERT_RE: OnceLock<Regex> = OnceLock::new();
+        let upsert_re = UPSERT_RE.get_or_init(|| {
+            Regex::new(r"(?is)\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b|\bON\s+DUPLICATE\s+KEY\s+UPDATE\b")
+                .unwrap()
+        });
+        if ins.overwrite {
+            self.set_meta(&target_id, "incremental_strategy", "insert_overwrite");
+            self.set_meta_if_empty(&target_id, "materialized", "incremental");
+        } else if upsert_re.is_match(raw_stmt) {
+            self.set_meta(&target_id, "incremental_strategy", "merge");
+            self.set_meta_if_empty(&target_id, "materialized", "incremental");
+        }
         let overrides: Vec<String> = ins.columns.iter().map(|c| clean_ident(&c.value)).collect();
         if let Some(source) = &ins.source {
             let (cols, _) =
@@ -1849,33 +2903,8 @@ impl SqlBuilder {
         }
 
         let stmts_text = split_sql_statements(content);
-        if let Ok(parsed) = parse_with_dialect(content, self.dialect) {
-            for (idx, stmt) in parsed.iter().enumerate() {
-                let raw = stmts_text
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{stmt}"));
-                self.process_statement(stmt, &raw);
-            }
-        } else {
-            for raw in stmts_text {
-                match parse_with_dialect(&raw, self.dialect) {
-                    Ok(stmts) => {
-                        for s in stmts {
-                            self.process_statement(&s, &raw);
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(stmts) = parse_with_dialect(&raw, Dialect::Ansi) {
-                            for s in stmts {
-                                self.process_statement(&s, &raw);
-                            }
-                        } else {
-                            self.warnings.push(format!("Statement skipped: {e}"));
-                        }
-                    }
-                }
-            }
+        for raw in stmts_text {
+            self.process_raw_statement(&raw);
         }
 
         let nodes: Vec<Node> = self.nodes.into_values().collect();

@@ -57,6 +57,7 @@ ENDPOINT orders raw_erp.t_orders;
 CREATE OR REPLACE VIEW stg_core.v_active_customers (id:long, email:text, order_cnt:long)
 FOLDER = '/02_staging/customers'
 DESCRIPTION = 'Active customers enriched with ERP profile; source>>raw_crm.t_events<<source'
+CACHE FULL
 AS
 WITH recent_orders AS (
     SELECT customer_id, count(*) AS order_cnt
@@ -66,6 +67,11 @@ WITH recent_orders AS (
 SELECT c.id, c.email, ro.order_cnt
 FROM raw_erp.t_customers c
 LEFT JOIN recent_orders ro ON c.id = ro.customer_id;
+
+CREATE OR REPLACE MATERIALIZED TABLE stg_core.mt_customer_cache (id:long, email:text, order_cnt:long)
+FOLDER = '/02_staging/customers'
+AS
+SELECT id, email, order_cnt FROM stg_core.v_active_customers;
 
 CREATE OR REPLACE INTERFACE VIEW int_sales.iv_order_metrics (id:long, email:text, total:decimal)
 FOLDER = '/03_integration/sales';
@@ -79,6 +85,19 @@ AS
 SELECT o.id, c.email, o.total
 FROM raw_erp.t_orders o
 JOIN stg_core.v_active_customers c ON o.customer_id = c.id;
+
+CREATE OR REPLACE SUMMARY data_market.sm_order_revenue (total_orders:long, gross_revenue:decimal)
+FOLDER = '/04_marts/executive'
+AS
+SELECT count(m.id) AS total_orders, sum(m.total) AS gross_revenue
+FROM int_sales.iv_order_metrics m;
+
+CREATE OR REPLACE VQL PROCEDURE data_market.sp_refresh_kpi_summary ()
+FOLDER = '/04_marts/executive'
+DESCRIPTION = 'Refreshes executive KPI summary cache'
+AS (
+    SELECT total_orders, gross_revenue FROM data_market.sm_order_revenue
+);
 
 CREATE OR REPLACE VIEW data_market.dm_executive_kpis (total_orders:long, gross_revenue:decimal)
 FOLDER = '/04_marts/executive'
@@ -901,12 +920,112 @@ fn build_nordic_bank_dbt_manifest() -> String {
                 "meta": { "owner": domain_owner(domain) },
                 "tags": [domain, "snapshot", "daily"],
                 "fqn": ["nordic_bank", "snapshots", sname],
-                "config": { "materialized": "snapshot", "access": "protected", "group": domain },
+                "config": { "materialized": "snapshot", "strategy": "timestamp", "access": "protected", "group": domain },
                 "raw_code": sql,
                 "depends_on": { "nodes": [dep] }
             }),
         );
     }
+
+    // Enrich incremental fact models with realistic execution strategies & unique keys
+    let fact_strategies = [
+        ("fct_liquidity_daily", "merge", "account_id, year_month"),
+        ("fct_gl_balance_sheet", "merge", "entry_id"),
+        ("fct_customer_profitability", "delete+insert", "customer_id"),
+        ("fct_household_net_worth", "merge", "customer_id"),
+        ("fct_loan_portfolio", "merge", "loan_id"),
+        ("fct_mortgage_delinquency", "delete+insert", "loan_id"),
+        ("fct_payment_settlement", "microbatch", "payment_id"),
+        ("fct_fx_exposure", "merge", "currency_code"),
+        ("fct_treasury_valuation", "merge", "desk_id"),
+        ("fct_funding_liquidity", "append", "counterparty_id"),
+        ("fct_aml_incidents", "merge", "alert_id"),
+        ("fct_basel_capital", "insert_overwrite", "customer_id"),
+    ];
+    for (fname, strat, uk) in fact_strategies {
+        let uid = format!("model.nordic_bank.{fname}");
+        if let Some(obj) = nodes.get_mut(&uid).and_then(|v| v.as_object_mut()) {
+            if let Some(cfg) = obj.get_mut("config").and_then(|v| v.as_object_mut()) {
+                cfg.insert("incremental_strategy".into(), serde_json::json!(strat));
+                cfg.insert("unique_key".into(), serde_json::json!(uk));
+                cfg.insert("on_schema_change".into(), serde_json::json!("sync_all_columns"));
+                if fname == "fct_liquidity_daily" || fname == "fct_loan_portfolio" {
+                    cfg.insert("contract".into(), serde_json::json!({ "enforced": true }));
+                }
+            }
+        }
+    }
+
+    // Dynamic Table mart (Snowflake target_lag)
+    nodes.insert(
+        "model.nordic_bank.mart_fraud_realtime_alerts".into(),
+        serde_json::json!({
+            "resource_type": "model",
+            "package_name": "nordic_bank",
+            "name": "mart_fraud_realtime_alerts",
+            "database": "dwh_nordic",
+            "schema": "marts",
+            "group": "regulatory",
+            "access": "public",
+            "language": "sql",
+            "meta": { "owner": domain_owner("regulatory") },
+            "tags": ["regulatory", "mart", "realtime"],
+            "fqn": ["nordic_bank", "marts", "regulatory", "mart_fraud_realtime_alerts"],
+            "config": { "materialized": "dynamic_table", "target_lag": "1 minute", "group": "regulatory", "access": "public" },
+            "raw_code": "SELECT alert_id, customer_id, SUM(amount_nok) AS flagged_nok FROM {{ ref('fct_aml_incidents') }} GROUP BY 1, 2",
+            "columns": {
+                "alert_id": { "name": "alert_id", "data_type": "STRING" },
+                "customer_id": { "name": "customer_id", "data_type": "STRING" },
+                "flagged_nok": { "name": "flagged_nok", "data_type": "NUMERIC" }
+            },
+            "depends_on": { "nodes": ["model.nordic_bank.fct_aml_incidents"] }
+        }),
+    );
+
+    // dbt Python model
+    nodes.insert(
+        "model.nordic_bank.int_credit_pd_scoring".into(),
+        serde_json::json!({
+            "resource_type": "model",
+            "package_name": "nordic_bank",
+            "name": "int_credit_pd_scoring",
+            "database": "dwh_nordic",
+            "schema": "dwh_int",
+            "group": "lending",
+            "access": "protected",
+            "language": "python",
+            "meta": { "owner": domain_owner("lending") },
+            "tags": ["lending", "ml", "python"],
+            "fqn": ["nordic_bank", "intermediate", "lending", "int_credit_pd_scoring"],
+            "config": { "materialized": "table", "language": "python", "group": "lending", "access": "protected" },
+            "raw_code": "def model(dbt, session):\n    dbt.config(materialized='table')\n    loans = dbt.ref('fct_loan_portfolio').to_pandas()\n    loans['pd_bucket'] = (loans['pd_score'] * 10).round()\n    return session.create_dataframe(loans)\n",
+            "columns": {
+                "loan_id": { "name": "loan_id", "data_type": "STRING" },
+                "pd_bucket": { "name": "pd_bucket", "data_type": "DOUBLE" }
+            },
+            "depends_on": { "nodes": ["model.nordic_bank.fct_loan_portfolio"] }
+        }),
+    );
+
+    // dbt Analysis
+    nodes.insert(
+        "analysis.nordic_bank.adhoc_aml_audit_q4".into(),
+        serde_json::json!({
+            "resource_type": "analysis",
+            "package_name": "nordic_bank",
+            "name": "adhoc_aml_audit_q4",
+            "database": "dwh_nordic",
+            "schema": "analyses",
+            "group": "regulatory",
+            "access": "private",
+            "meta": { "owner": domain_owner("regulatory") },
+            "tags": ["regulatory", "audit", "adhoc"],
+            "fqn": ["nordic_bank", "analyses", "adhoc_aml_audit_q4"],
+            "config": { "materialized": "analysis" },
+            "raw_code": "SELECT customer_id, SUM(flagged_nok) AS q4_flagged_nok FROM {{ ref('mart_fraud_realtime_alerts') }} GROUP BY 1",
+            "depends_on": { "nodes": ["model.nordic_bank.mart_fraud_realtime_alerts"] }
+        }),
+    );
 
     // 3 Semantic Models
     let sm_specs: &[(&str, &str, &str, &str, &str, &str)] = &[
@@ -958,6 +1077,22 @@ fn build_nordic_bank_dbt_manifest() -> String {
         );
     }
 
+    // 1 Saved Query
+    let mut saved_queries = serde_json::Map::new();
+    saved_queries.insert(
+        "saved_query.nordic_bank.sq_board_kpis_monthly".into(),
+        serde_json::json!({
+            "package_name": "nordic_bank",
+            "name": "sq_board_kpis_monthly",
+            "group": "liquidity",
+            "access": "public",
+            "meta": { "owner": domain_owner("liquidity") },
+            "description": "Monthly board pack Semantic Layer export (LCR + NIM)",
+            "tags": ["executive", "semantic_layer"],
+            "depends_on": { "nodes": ["metric.nordic_bank.metric_lcr_coverage_ratio", "metric.nordic_bank.metric_net_interest_margin"] }
+        }),
+    );
+
     // 4 Exposures
     let exp_specs: &[(&str, &str, &str, &str, &[&str])] = &[
         ("powerbi_liquidity_board", "liquidity", "dashboard", "Executive Liquidity & Segment Steering Dashboard", &["metric.nordic_bank.metric_lcr_coverage_ratio", "model.nordic_bank.mart_liquidity_executive"]),
@@ -996,6 +1131,7 @@ fn build_nordic_bank_dbt_manifest() -> String {
             serde_json::Value::Object(semantic_models),
         );
         root.insert("metrics".into(), serde_json::Value::Object(metrics));
+        root.insert("saved_queries".into(), serde_json::Value::Object(saved_queries));
         root.insert("exposures".into(), serde_json::Value::Object(exposures));
         root
     })
@@ -1047,6 +1183,12 @@ CREATE TABLE raw.fx_rates (
     rate_date DATE
 );
 
+CREATE STAGE raw.s3_events_stage URL = 's3://corp-lakehouse/events/';
+
+COPY INTO raw.click_events FROM @raw.s3_events_stage;
+
+CREATE STREAM raw.orders_cdc_stream ON TABLE raw.orders;
+
 CREATE VIEW silver.stg_orders AS
 SELECT o.order_id, o.customer_id, o.currency, o.gross_amount, o.order_ts
 FROM raw.orders o;
@@ -1062,6 +1204,17 @@ FROM raw.order_items i;
 CREATE VIEW silver.stg_products AS
 SELECT p.product_id, p.sku, p.category, p.cost_usd
 FROM raw.products p;
+
+CREATE TRANSIENT TABLE silver.stg_orders_load AS
+SELECT o.order_id, o.customer_id, o.currency, o.gross_amount, o.order_ts
+FROM raw.orders_cdc_stream o;
+
+CREATE FUNCTION silver.fn_currency_eur(amount_usd NUMBER)
+RETURNS NUMBER
+LANGUAGE SQL
+AS $$
+SELECT amount_usd * fx.usd_rate FROM raw.fx_rates fx WHERE fx.currency = 'EUR'
+$$;
 
 CREATE TABLE silver.int_fx_normalized AS
 SELECT o.order_id, o.customer_id, o.gross_amount * fx.usd_rate AS amount_usd, o.order_ts
@@ -1096,15 +1249,46 @@ SELECT o.order_id, o.customer_id, c.region, o.amount_usd, o.order_ts
 FROM silver.int_fx_normalized o
 JOIN gold.dim_customers c ON o.customer_id = c.customer_id;
 
+CREATE TASK silver.tsk_merge_orders
+SCHEDULE = '5 MINUTE'
+WHEN SYSTEM$STREAM_HAS_DATA('raw.orders_cdc_stream')
+AS
+MERGE INTO gold.fct_orders t
+USING silver.int_fx_normalized s
+ON t.order_id = s.order_id
+WHEN MATCHED THEN UPDATE SET t.amount_usd = s.amount_usd
+WHEN NOT MATCHED THEN INSERT (order_id, customer_id, amount_usd, order_ts) VALUES (s.order_id, s.customer_id, s.amount_usd, s.order_ts);
+
+CREATE PROCEDURE gold.sp_refresh_customer_tier()
+LANGUAGE SQL
+AS $$
+MERGE INTO gold.dim_customers t
+USING silver.int_customer_orders s
+ON t.customer_id = s.customer_id
+WHEN MATCHED THEN UPDATE SET t.tier = s.tier;
+$$;
+
 CREATE MATERIALIZED VIEW gold.mv_daily_gmv AS
 SELECT DATE_TRUNC('DAY', f.order_ts) AS order_day, f.region, SUM(f.amount_usd) AS gmv_usd, COUNT(f.order_id) AS orders_count
 FROM gold.fct_orders f
 GROUP BY DATE_TRUNC('DAY', f.order_ts), f.region;
 
+CREATE DYNAMIC TABLE gold.dt_revenue_realtime
+TARGET_LAG = '1 minute'
+AS
+SELECT f.region, SUM(f.amount_usd) AS realtime_gmv_usd, COUNT(f.order_id) AS orders_count
+FROM gold.fct_orders f
+GROUP BY f.region;
+
 CREATE VIEW gold.rpt_executive_kpis AS
 SELECT m.region, SUM(m.gmv_usd) AS total_gmv_usd, SUM(m.orders_count) AS total_orders
 FROM gold.mv_daily_gmv m
 GROUP BY m.region;
+
+CREATE SECURE VIEW gold.v_executive_kpis AS
+SELECT r.region, r.realtime_gmv_usd, k.total_orders
+FROM gold.dt_revenue_realtime r
+JOIN gold.rpt_executive_kpis k ON r.region = k.region;
 
 CREATE VIEW gold.rpt_cohort_retention AS
 SELECT dc.tier, dc.region, COUNT(dc.customer_id) AS customers, SUM(co.ltv_usd) AS cohort_ltv_usd

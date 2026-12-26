@@ -2,6 +2,9 @@ import { resolveNodeLensColor } from "../lib/architectureMetrics";
 import {
   EDGE_KIND_META,
   getNodeDisplayMeta,
+  getNodeLanguage,
+  isPersistentAutoMaterialization,
+  isVirtualMaterialization,
   OBJECT_CLASS_META,
   TRANSFORM_COLORS,
 } from "../lib/graphUtils";
@@ -171,7 +174,10 @@ export function exportLayoutToSvg(
   // Nodes
   for (const ln of layout.nodes) {
     const { node } = ln;
-    const { classMeta, matMeta } = getNodeDisplayMeta(node);
+    const { classMeta, materialization, matMeta } = getNodeDisplayMeta(node);
+    const isVirtual = !ln.isCluster && isVirtualMaterialization(materialization);
+    const isPersistentAuto = !ln.isCluster && isPersistentAutoMaterialization(materialization);
+    const isPython = !ln.isCluster && getNodeLanguage(node) === "python";
     const lens = state.colorLens;
     const accent =
       ln.isCluster && (!lens || lens === "layer" || lens === "materialization")
@@ -195,27 +201,35 @@ export function exportLayoutToSvg(
           ? "#f59e0b"
           : isBoundary
             ? accent
-            : pal.cardBorder;
+            : isVirtual
+              ? (matMeta?.accent ?? pal.cardBorder)
+              : pal.cardBorder;
     out.push(`<g opacity="${dimmed ? 0.2 : isBoundary ? 0.68 : 1}">`);
     if (ln.isCluster) {
       out.push(
         `<rect x="${ln.x + 5}" y="${ln.y + 5}" width="${ln.width}" height="${ln.height}" rx="11" fill="${pal.pillBg}" stroke="${pal.cardBorder}" stroke-width="1"/>`,
       );
     }
-    const stubDash = isBoundary && !isSel ? ` stroke-dasharray="4 3"` : "";
+    const stubDash = (isBoundary || isVirtual) && !isSel ? ` stroke-dasharray="4 3"` : "";
     out.push(
-      `<rect x="${ln.x}" y="${ln.y}" width="${ln.width}" height="${ln.height}" rx="10" fill="${pal.cardBg}" stroke="${stroke}" stroke-width="${isSel ? 2.2 : isBoundary ? 1.4 : 1.1}"${stubDash}/>`,
+      `<rect x="${ln.x}" y="${ln.y}" width="${ln.width}" height="${ln.height}" rx="10" fill="${pal.cardBg}" stroke="${stroke}" stroke-width="${isSel ? 2.2 : isBoundary ? 1.4 : isVirtual ? 1.25 : 1.1}"${stubDash}/>`,
     );
     out.push(
       `<rect x="${ln.x}" y="${ln.y}" width="${ln.isCluster ? 5 : 4}" height="${ln.height}" rx="2" fill="${accent}"/>`,
     );
+    if (isPersistentAuto) {
+      out.push(
+        `<rect x="${ln.x + 6}" y="${ln.y}" width="1.5" height="${ln.height}" fill="${matMeta?.accent ?? accent}" opacity="0.72"/>`,
+      );
+    }
+    const pySuffix = isPython ? " · PY" : "";
     const badgeLbl = ln.isCluster
       ? `CLUSTER · ${ln.clusterCount ?? ln.memberCount}`
       : isBoundary
         ? `${classMeta.short} · STUB`
         : matMeta && matMeta.short !== classMeta.short
-          ? `${classMeta.short} · ${matMeta.short}`
-          : classMeta.short;
+          ? `${classMeta.short} · ${matMeta.short}${pySuffix}`
+          : `${classMeta.short}${pySuffix}`;
     out.push(
       `<text x="${ln.x + 12}" y="${ln.y + 21}" font-size="9.5" font-weight="700" font-family="ui-monospace,monospace" fill="${accent}">${escXml(badgeLbl)}</text>`,
     );

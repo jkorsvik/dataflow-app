@@ -496,14 +496,25 @@ pub fn generate_drop_script(
         for nid in &resolved {
             for d in descendants(graph, nid, None) {
                 if let Some(dn) = node_map.get(d.as_str()) {
-                    if !matches!(
-                        dn.node_type,
-                        NodeType::Cte
-                            | NodeType::DbtExposure
-                            | NodeType::DbtMetric
-                            | NodeType::DbtSemanticModel
-                            | NodeType::Datasource
-                    ) {
+                    let mat = dn
+                        .metadata
+                        .get("materialized")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_lowercase();
+                    if mat != "ephemeral"
+                        && !matches!(
+                            dn.node_type,
+                            NodeType::Cte
+                                | NodeType::DbtExposure
+                                | NodeType::DbtMetric
+                                | NodeType::DbtSemanticModel
+                                | NodeType::DbtAnalysis
+                                | NodeType::DbtSavedQuery
+                                | NodeType::Datasource
+                        )
+                    {
                         drop_set.insert(d);
                     }
                 }
@@ -525,40 +536,89 @@ pub fn generate_drop_script(
 
     for nid in topo.into_iter().rev() {
         if let Some(node) = node_map.get(nid.as_str()) {
-            let kw = if node.node_type == NodeType::DbtModel {
-                let mat = node
-                    .metadata
-                    .get("materialized")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_lowercase();
-                if mat == "ephemeral" {
-                    continue;
-                }
-                match mat.as_str() {
-                    "table" | "incremental" => "TABLE",
-                    "materialized_view" if resolved_dialect != Dialect::Snowflake => {
-                        "MATERIALIZED VIEW"
-                    }
-                    "dynamic_table" => "DYNAMIC TABLE",
-                    _ => "VIEW",
-                }
-            } else {
-                match node.node_type {
-                    NodeType::MaterializedView if resolved_dialect != Dialect::Snowflake => {
-                        "MATERIALIZED VIEW"
-                    }
-                    NodeType::Wrapper => "WRAPPER",
-                    NodeType::View | NodeType::BaseView => "VIEW",
-                    _ => "TABLE",
-                }
-            };
+            let mat = node
+                .metadata
+                .get("materialized")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            if mat == "ephemeral"
+                || matches!(
+                    node.node_type,
+                    NodeType::Cte
+                        | NodeType::DbtExposure
+                        | NodeType::DbtMetric
+                        | NodeType::DbtSemanticModel
+                        | NodeType::DbtAnalysis
+                        | NodeType::DbtSavedQuery
+                        | NodeType::Datasource
+                )
+            {
+                continue;
+            }
+            let kw = drop_object_keyword(node.node_type, &mat, resolved_dialect);
             lines.push(format!("DROP {kw} IF EXISTS {}{suffix};", node.full_name));
         }
     }
 
     lines.join("\n")
+}
+
+fn drop_object_keyword(node_type: NodeType, mat: &str, dialect: Dialect) -> &'static str {
+    if node_type == NodeType::DynamicTable
+        || matches!(mat, "dynamic_table" | "streaming_table" | "summary")
+    {
+        if mat == "streaming_table" {
+            "STREAMING TABLE"
+        } else if dialect == Dialect::Denodo && mat == "summary" {
+            "SUMMARY"
+        } else {
+            "DYNAMIC TABLE"
+        }
+    } else if mat == "materialized_view" || node_type == NodeType::MaterializedView {
+        "MATERIALIZED VIEW"
+    } else if mat == "external_table" {
+        "EXTERNAL TABLE"
+    } else if mat == "foreign_table" {
+        "FOREIGN TABLE"
+    } else if dialect == Dialect::Denodo && mat == "interface_view" {
+        "INTERFACE VIEW"
+    } else if dialect == Dialect::Denodo && mat == "materialized_table" {
+        "MATERIALIZED TABLE"
+    } else if dialect == Dialect::Denodo && mat == "remote_table" {
+        "REMOTE TABLE"
+    } else if node_type == NodeType::Function {
+        if mat == "macro" {
+            "MACRO"
+        } else {
+            "FUNCTION"
+        }
+    } else if node_type == NodeType::Procedure {
+        "PROCEDURE"
+    } else if node_type == NodeType::Stream {
+        "STREAM"
+    } else if node_type == NodeType::Task {
+        "TASK"
+    } else if node_type == NodeType::Stage {
+        "STAGE"
+    } else if node_type == NodeType::Wrapper {
+        "WRAPPER"
+    } else if matches!(node_type, NodeType::View | NodeType::BaseView)
+        || matches!(mat, "view" | "temp_view" | "secure_view")
+    {
+        "VIEW"
+    } else if node_type == NodeType::DbtModel {
+        match mat {
+            "table" | "incremental" | "microbatch" => "TABLE",
+            "materialized_view" => "MATERIALIZED VIEW",
+            "dynamic_table" => "DYNAMIC TABLE",
+            "streaming_table" => "STREAMING TABLE",
+            _ => "VIEW",
+        }
+    } else {
+        "TABLE"
+    }
 }
 
 pub fn render_mermaid(graph: &DataFlowGraph, direction: &str) -> String {
@@ -587,7 +647,21 @@ pub fn render_mermaid(graph: &DataFlowGraph, direction: &str) -> String {
             NodeType::Table | NodeType::DbtSeed | NodeType::BaseView | NodeType::Datasource => {
                 lines.push(format!("  {mid}[(\"{lbl}\")]"))
             }
-            NodeType::Cte | NodeType::Wrapper => lines.push(format!("  {mid}{{{{\"{lbl}\"}}}}")),
+            NodeType::DynamicTable | NodeType::DbtExposure | NodeType::DbtMetric => {
+                lines.push(format!("  {mid}([\"{lbl}\"])"))
+            }
+            NodeType::Function
+            | NodeType::Procedure
+            | NodeType::Task
+            | NodeType::MaterializedView
+            | NodeType::DbtSnapshot
+            | NodeType::DbtSemanticModel => lines.push(format!("  {mid}[[\"{lbl}\"]]")),
+            NodeType::Cte | NodeType::Wrapper | NodeType::Stream | NodeType::Stage => {
+                lines.push(format!("  {mid}{{{{\"{lbl}\"}}}}"))
+            }
+            NodeType::DbtAnalysis | NodeType::DbtSavedQuery => {
+                lines.push(format!("  {mid}(\"{lbl}\")"))
+            }
             _ => lines.push(format!("  {mid}[\"{lbl}\"]")),
         }
     }

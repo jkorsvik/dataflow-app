@@ -588,9 +588,10 @@ describe("multi-level architecture quantitative evaluation suite", () => {
     }
   });
 
-  it("generates 7 valid ViewPresets and non-empty legend entries across all 6 ColorLenses", () => {
+  it("generates 8 valid ViewPresets and non-empty legend entries across all 6 ColorLenses", () => {
     const presets = getSavedViewPresets(graph);
-    expect(presets).toHaveLength(7);
+    expect(presets).toHaveLength(8);
+    expect(presets.some((p) => p.id === "materialization_lens")).toBe(true);
 
     for (const preset of presets) {
       const patched: FilterState = { ...BASE_FILTERS, ...preset.patch };
@@ -615,5 +616,154 @@ describe("multi-level architecture quantitative evaluation suite", () => {
       expect(legend.length).toBeGreaterThan(0);
       expect(resolveNodeLensColor(graph.nodes[0], lens, blastMap, maxBlast)).toMatch(/^#[0-9a-fA-F]{6}$/);
     }
+  });
+
+  it("supports strategy/lang/cache selectors, materialization matrix conservation, and avoids coupling false positives", () => {
+    const mixed: DataFlowGraph = {
+      version: "2.1",
+      source: "mixed_sql",
+      dialect: "snowflake",
+      nodes: [
+        {
+          id: "raw.s3_stage",
+          label: "s3_stage",
+          full_name: "raw.s3_stage",
+          type: "stage",
+          database: "",
+          schema: "raw",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "stage" },
+        },
+        {
+          id: "raw.ev_stream",
+          label: "ev_stream",
+          full_name: "raw.ev_stream",
+          type: "stream",
+          database: "",
+          schema: "raw",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "stream" },
+        },
+        {
+          id: "silver.tsk_load",
+          label: "tsk_load",
+          full_name: "silver.tsk_load",
+          type: "task",
+          database: "",
+          schema: "silver",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "task", schedule: "5 MINUTE" },
+        },
+        {
+          id: "gold.fct_orders",
+          label: "fct_orders",
+          full_name: "gold.fct_orders",
+          type: "table",
+          database: "",
+          schema: "gold",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "incremental", incremental_strategy: "merge" },
+        },
+        {
+          id: "gold.py_score",
+          label: "py_score",
+          full_name: "gold.py_score",
+          type: "dbt_model",
+          database: "",
+          schema: "gold",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "table", language: "python", cache_mode: "full" },
+        },
+        {
+          id: "silver.stg_a",
+          label: "stg_a",
+          full_name: "silver.stg_a",
+          type: "dbt_model",
+          database: "",
+          schema: "silver",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "view", layer: "staging" },
+        },
+        {
+          id: "silver.snp_a",
+          label: "snp_a",
+          full_name: "silver.snp_a",
+          type: "dbt_snapshot",
+          database: "",
+          schema: "silver",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "snapshot", layer: "snapshot", snapshot_strategy: "timestamp" },
+        },
+      ],
+      edges: [
+        { source: "raw.s3_stage", target: "raw.ev_stream", kind: "dependency" },
+        { source: "raw.ev_stream", target: "silver.tsk_load", kind: "dependency" },
+        { source: "silver.tsk_load", target: "gold.fct_orders", kind: "dependency" },
+        { source: "gold.fct_orders", target: "gold.py_score", kind: "dependency" },
+        { source: "silver.stg_a", target: "silver.snp_a", kind: "dbt_ref" },
+      ],
+      warnings: [],
+      stats: {
+        node_count: 7,
+        edge_count: 5,
+        databases: {},
+        types: {},
+        roots: [],
+        leaves: [],
+        orphans: [],
+        cycles: [],
+      },
+    };
+
+    expect([...evaluateSelector(mixed, "strategy:merge").matchedIds]).toEqual(["gold.fct_orders"]);
+    expect([...evaluateSelector(mixed, "strategy:timestamp").matchedIds]).toEqual(["silver.snp_a"]);
+    expect([...evaluateSelector(mixed, "lang:python").matchedIds]).toEqual(["gold.py_score"]);
+    expect(evaluateSelector(mixed, "lang:sql").matchedIds.has("silver.stg_a")).toBe(true);
+    expect([...evaluateSelector(mixed, "cache:full").matchedIds]).toEqual(["gold.py_score"]);
+
+    // Materialization matrix conserves 100% of nodes
+    const matMatrix = computeArchitectureMatrix(
+      mixed,
+      mixed.nodes,
+      mixed.edges,
+      "schema",
+      undefined,
+      "materialization",
+    );
+    expect(matMatrix.colAxis).toBe("materialization");
+    expect(matMatrix.totalNodes).toBe(7);
+    const totalInCells = [...matMatrix.cells.values()].reduce((acc, c) => acc + c.nodes.length, 0);
+    expect(totalInCells).toBe(7);
+
+    // Zero false-positive layer_skip / backward_flow on SQL pipeline & staging -> snapshot
+    const coupling = computeSchemaCoupling(mixed, mixed.nodes, mixed.edges, "schema");
+    expect(coupling.violations.filter((v) => v.kind === "layer_skip")).toHaveLength(0);
+    expect(coupling.violations.filter((v) => v.kind === "backward_flow")).toHaveLength(0);
+
+    // Legend formats materialization labels cleanly
+    const matLegend = getLensLegendEntries(mixed.nodes, "materialization");
+    expect(matLegend.some((l) => l.label === "Incremental")).toBe(true);
+    expect(matLegend.some((l) => l.label === "Stream")).toBe(true);
   });
 });

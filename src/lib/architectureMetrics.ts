@@ -6,6 +6,7 @@ import {
   getNodeMaterialization,
   getNodeObjectClass,
   getNodeOwner,
+  MATERIALIZATION_META,
   nodeSchemaKey,
   OBJECT_CLASS_META,
 } from "./graphUtils";
@@ -30,6 +31,61 @@ const FACET_PALETTE = [
   "#e11d48",
   "#a855f7",
 ];
+
+const LAYERED_ARCH_CLASSES = new Set([
+  "source",
+  "staging",
+  "raw_vault",
+  "business_vault",
+  "intermediate",
+  "dimension",
+  "fact",
+  "mart",
+  "semantic",
+  "metric",
+  "exposure",
+]);
+
+const MAT_COLUMN_ORDER: string[] = [
+  "stage",
+  "external_table",
+  "foreign_table",
+  "remote_table",
+  "seed",
+  "stream",
+  "table",
+  "transient_table",
+  "unlogged_table",
+  "iceberg_table",
+  "temp_table",
+  "base_view",
+  "view",
+  "secure_view",
+  "temp_view",
+  "interface_view",
+  "ephemeral",
+  "incremental",
+  "microbatch",
+  "snapshot",
+  "materialized_table",
+  "materialized_view",
+  "dynamic_table",
+  "streaming_table",
+  "summary",
+  "function",
+  "table_function",
+  "macro",
+  "procedure",
+  "task",
+  "analysis",
+  "saved_query",
+  "other",
+];
+
+function matSortOrder(key: string): number {
+  const idx = MAT_COLUMN_ORDER.indexOf(key);
+  return idx === -1 ? 99 : idx;
+}
 
 export function getStableFacetColor(key: string): string {
   const cleaned = key.trim();
@@ -113,8 +169,10 @@ export function getLensLegendEntries(
     let key = "";
     if (lens === "schema") key = nodeSchemaKey(n) || n.database || n.schema || "(none)";
     else if (lens === "database") key = getNodeDatabase(n) || "(none)";
-    else if (lens === "materialization") key = getNodeMaterialization(n) || "(none)";
-    else if (lens === "owner") key = getNodeOwner(n) || "(unowned)";
+    else if (lens === "materialization") {
+      const mat = getNodeMaterialization(n);
+      key = mat ? (MATERIALIZATION_META[mat]?.label ?? mat) : "(none)";
+    } else if (lens === "owner") key = getNodeOwner(n) || "(unowned)";
     else key = OBJECT_CLASS_META[getNodeObjectClass(n)]?.label ?? getNodeObjectClass(n);
 
     const color = resolveNodeLensColor(n, lens, blastMap, maxBlast);
@@ -130,17 +188,20 @@ export function getLensLegendEntries(
 }
 
 export type MatrixRowAxis = "schema" | "database" | "domain";
+export type MatrixColAxis = "layer" | "materialization";
 
 export interface ArchitectureMatrixCell {
   row: string;
   col: string;
   nodes: GraphNode[];
   matBreakdown: Record<string, number>;
+  classBreakdown: Record<string, number>;
   totalBlast: number;
 }
 
 export interface ArchitectureMatrixResult {
   rowAxis: MatrixRowAxis;
+  colAxis: MatrixColAxis;
   rows: string[];
   columns: string[];
   cells: Map<string, ArchitectureMatrixCell>;
@@ -164,6 +225,7 @@ export function computeArchitectureMatrix(
   visibleEdges: GraphEdge[],
   rowAxis: MatrixRowAxis,
   blastMap?: Map<string, number>,
+  colAxis: MatrixColAxis = "layer",
 ): ArchitectureMatrixResult {
   const rowTotals = new Map<string, number>();
   const colTotals = new Map<string, number>();
@@ -173,8 +235,10 @@ export function computeArchitectureMatrix(
 
   for (const n of visibleNodes) {
     const rKey = matrixRowKey(n, rowAxis);
-    const cKey = getNodeObjectClass(n);
-    const ord = OBJECT_CLASS_META[cKey]?.order ?? 50;
+    const cls = getNodeObjectClass(n);
+    const mat = getNodeMaterialization(n) || "other";
+    const cKey = colAxis === "materialization" ? mat : cls;
+    const ord = colAxis === "materialization" ? matSortOrder(cKey) : (OBJECT_CLASS_META[cKey]?.order ?? 50);
     const ck = `${rKey}\0${cKey}`;
     nodeCellKey.set(n.id, ck);
 
@@ -184,12 +248,19 @@ export function computeArchitectureMatrix(
 
     let cell = cells.get(ck);
     if (!cell) {
-      cell = { row: rKey, col: cKey, nodes: [], matBreakdown: {}, totalBlast: 0 };
+      cell = {
+        row: rKey,
+        col: cKey,
+        nodes: [],
+        matBreakdown: {},
+        classBreakdown: {},
+        totalBlast: 0,
+      };
       cells.set(ck, cell);
     }
     cell.nodes.push(n);
-    const mat = getNodeMaterialization(n) || "other";
     cell.matBreakdown[mat] = (cell.matBreakdown[mat] ?? 0) + 1;
+    cell.classBreakdown[cls] = (cell.classBreakdown[cls] ?? 0) + 1;
     cell.totalBlast += blastMap?.get(n.id) ?? 0;
   }
 
@@ -204,8 +275,8 @@ export function computeArchitectureMatrix(
   });
 
   const columns = [...colTotals.keys()].sort((a, b) => {
-    const oa = OBJECT_CLASS_META[a]?.order ?? 50;
-    const ob = OBJECT_CLASS_META[b]?.order ?? 50;
+    const oa = colAxis === "materialization" ? matSortOrder(a) : (OBJECT_CLASS_META[a]?.order ?? 50);
+    const ob = colAxis === "materialization" ? matSortOrder(b) : (OBJECT_CLASS_META[b]?.order ?? 50);
     return oa - ob || a.localeCompare(b);
   });
 
@@ -230,6 +301,7 @@ export function computeArchitectureMatrix(
 
   return {
     rowAxis,
+    colAxis,
     rows,
     columns,
     cells,
@@ -290,7 +362,9 @@ export function computeSchemaCoupling(
   const bucketCounts = new Map<string, number>();
   const bucketMinOrder = new Map<string, number>();
   const hasMidVaultLayers = fullGraph.nodes.some((n) => {
-    const ord = OBJECT_CLASS_META[getNodeObjectClass(n)]?.order ?? 50;
+    const cls = getNodeObjectClass(n);
+    if (!LAYERED_ARCH_CLASSES.has(cls)) return false;
+    const ord = OBJECT_CLASS_META[cls]?.order ?? 50;
     return ord >= 4 && ord <= 6;
   });
 
@@ -333,14 +407,19 @@ export function computeSchemaCoupling(
       maxWeight = Math.max(maxWeight, pair.count);
     }
 
-    // Architectural layer check (dbt / layered warehouses)
-    if (sn.type !== "dbt_seed" && sn.type !== "dbt_snapshot") {
+    // Architectural layer check ONLY when both endpoints belong to layered dbt/warehouse classes
+    if (
+      sn.type !== "dbt_seed" &&
+      sn.type !== "dbt_snapshot" &&
+      tn.type !== "dbt_seed" &&
+      tn.type !== "dbt_snapshot"
+    ) {
       const sCls = getNodeObjectClass(sn);
       const tCls = getNodeObjectClass(tn);
-      const sOrd = OBJECT_CLASS_META[sCls]?.order ?? 50;
-      const tOrd = OBJECT_CLASS_META[tCls]?.order ?? 50;
+      if (LAYERED_ARCH_CLASSES.has(sCls) && LAYERED_ARCH_CLASSES.has(tCls)) {
+        const sOrd = OBJECT_CLASS_META[sCls]?.order ?? 50;
+        const tOrd = OBJECT_CLASS_META[tCls]?.order ?? 50;
 
-      if (sOrd <= 12 && tOrd <= 12) {
         if (sOrd <= 3 && tOrd >= 8 && (hasMidVaultLayers || sOrd === 0)) {
           const vk = `skip\0${sn.id}\0${tn.id}`;
           if (!seenViolKeys.has(vk)) {

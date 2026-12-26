@@ -98,6 +98,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     packageCounts,
     totalColumns,
     totalClusters,
+    clusterKeysSet,
   } = useMemo(() => {
     const dbMap = new Map<
       string,
@@ -193,8 +194,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
       packageCounts: [...pCounts.entries()].sort((a, b) => a[0].localeCompare(b[0])),
       totalColumns: cols,
       totalClusters: clusterSet.size,
+      clusterKeysSet: clusterSet,
     };
   }, [graph.nodes, activeGroupBy, activeFolderDepth]);
+
+  const visibleCollapsedCount = useMemo(() => {
+    if (!collapsedSchemas || collapsedSchemas.size === 0) return 0;
+    let count = 0;
+    for (const k of collapsedSchemas) {
+      if (clusterKeysSet.has(k)) count++;
+    }
+    return count;
+  }, [collapsedSchemas, clusterKeysSet]);
 
   const { down, up } = useMemo(
     () => buildAdjacency(graph.nodes, graph.edges),
@@ -211,6 +222,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const activeClasses = filters.classes ?? [];
   const excludedClasses = filters.excludedClasses ?? [];
   const activeMats = filters.materializations ?? [];
+  const excludedMats = filters.excludedMaterializations ?? [];
   const incDbs = filters.databases ?? [];
   const excDbs = filters.excludedDatabases ?? [];
   const incSchemas = filters.schemas ?? [];
@@ -227,6 +239,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     activeClasses.length +
     excludedClasses.length +
     activeMats.length +
+    excludedMats.length +
     incDbs.length +
     excDbs.length +
     incSchemas.length +
@@ -251,6 +264,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       classes: [],
       excludedClasses: [],
       materializations: [],
+      excludedMaterializations: [],
       databases: [],
       excludedDatabases: [],
       schemas: [],
@@ -370,7 +384,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </span>
               {activeGroupBy !== "none" && totalClusters > 0 && (
                 <span className="text-[10px] font-mono text-[var(--df-text-subtle)]">
-                  {collapsedSchemas?.size ?? 0}/{totalClusters}
+                  {visibleCollapsedCount}/{totalClusters}
                 </span>
               )}
             </div>
@@ -819,32 +833,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           {/* Materialization */}
-          {matCounts.length > 1 && (
+          {matCounts.length > 0 && (
             <div className="space-y-1 border-t border-[var(--df-border)] pt-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--df-text-subtle)]">
-                Materialization
-              </span>
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--df-text-subtle)]">
+                  Materialization
+                </span>
+                <span className="text-[9.5px] text-[var(--df-text-subtle)]">Alt+click: exclude</span>
+              </div>
               <div className="flex flex-wrap gap-1">
                 {matCounts.map(([matKey, count]) => {
                   const meta = MATERIALIZATION_META[matKey];
                   const active = activeMats.includes(matKey);
+                  const excluded = excludedMats.includes(matKey);
                   return (
                     <button
                       key={matKey}
                       type="button"
-                      onClick={() =>
-                        onFiltersChange({
-                          ...filters,
-                          materializations: toggleArrayItem(filters.materializations, matKey),
-                        })
-                      }
+                      onClick={(e) => {
+                        if (e.altKey) {
+                          onFiltersChange({
+                            ...filters,
+                            excludedMaterializations: toggleArrayItem(
+                              filters.excludedMaterializations,
+                              matKey,
+                            ),
+                            materializations: activeMats.filter((x) => x !== matKey),
+                          });
+                        } else {
+                          onFiltersChange({
+                            ...filters,
+                            materializations: toggleArrayItem(filters.materializations, matKey),
+                            excludedMaterializations: excludedMats.filter((x) => x !== matKey),
+                          });
+                        }
+                      }}
                       className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-mono transition-colors ${
                         active
                           ? "bg-[var(--df-accent-soft)] border-[var(--df-accent)] text-[var(--df-text)] font-semibold"
-                          : "bg-[var(--df-surface-2)] border-[var(--df-border)] text-[var(--df-text-muted)] hover:border-[var(--df-border-strong)]"
+                          : excluded
+                            ? "bg-rose-500/12 border-rose-500/40 text-rose-500 line-through"
+                            : "bg-[var(--df-surface-2)] border-[var(--df-border)] text-[var(--df-text-muted)] hover:border-[var(--df-border-strong)]"
                       }`}
                     >
-                      <span style={{ color: meta?.accent ?? "var(--df-text-muted)" }}>
+                      <span
+                        style={{
+                          color: excluded ? "#ef4444" : (meta?.accent ?? "var(--df-text-muted)"),
+                        }}
+                      >
                         {meta?.short ?? matKey.toUpperCase()}
                       </span>
                       <span className="opacity-75">{count}</span>

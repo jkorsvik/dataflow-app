@@ -74,6 +74,12 @@ pub enum NodeType {
     Table,
     View,
     MaterializedView,
+    DynamicTable,
+    Function,
+    Procedure,
+    Stream,
+    Task,
+    Stage,
     Cte,
     Datasource,
     Wrapper,
@@ -82,8 +88,10 @@ pub enum NodeType {
     DbtSource,
     DbtSeed,
     DbtSnapshot,
+    DbtAnalysis,
     DbtExposure,
     DbtMetric,
+    DbtSavedQuery,
     DbtSemanticModel,
     External,
     #[default]
@@ -95,13 +103,25 @@ impl NodeType {
         match self {
             Self::Unknown => 0,
             Self::External => 1,
-            Self::Datasource | Self::Wrapper => 2,
-            Self::Table => 3,
-            Self::BaseView | Self::View => 4,
-            Self::MaterializedView | Self::DbtSource => 5,
-            Self::DbtSeed | Self::DbtSnapshot => 6,
-            Self::DbtModel | Self::DbtSemanticModel | Self::DbtMetric | Self::DbtExposure => 7,
-            Self::Cte => 8,
+            Self::Stage | Self::Cte => 2,
+            Self::Datasource => 3,
+            Self::Wrapper => 4,
+            Self::Table => 5,
+            Self::BaseView => 6,
+            Self::View => 7,
+            Self::MaterializedView => 8,
+            Self::DynamicTable
+            | Self::Function
+            | Self::Procedure
+            | Self::Stream
+            | Self::Task
+            | Self::DbtSource => 9,
+            Self::DbtSeed => 10,
+            Self::DbtSnapshot | Self::DbtAnalysis => 11,
+            Self::DbtModel => 12,
+            Self::DbtSemanticModel => 13,
+            Self::DbtMetric | Self::DbtSavedQuery => 14,
+            Self::DbtExposure => 15,
         }
     }
 
@@ -110,6 +130,12 @@ impl NodeType {
             Self::Table => "table",
             Self::View => "view",
             Self::MaterializedView => "materialized_view",
+            Self::DynamicTable => "dynamic_table",
+            Self::Function => "function",
+            Self::Procedure => "procedure",
+            Self::Stream => "stream",
+            Self::Task => "task",
+            Self::Stage => "stage",
             Self::Cte => "cte",
             Self::Datasource => "datasource",
             Self::Wrapper => "wrapper",
@@ -118,8 +144,10 @@ impl NodeType {
             Self::DbtSource => "dbt_source",
             Self::DbtSeed => "dbt_seed",
             Self::DbtSnapshot => "dbt_snapshot",
+            Self::DbtAnalysis => "dbt_analysis",
             Self::DbtExposure => "dbt_exposure",
             Self::DbtMetric => "dbt_metric",
+            Self::DbtSavedQuery => "dbt_saved_query",
             Self::DbtSemanticModel => "dbt_semantic_model",
             Self::External => "external",
             Self::Unknown => "unknown",
@@ -307,6 +335,23 @@ impl Node {
             self.columns = merge_columns(&self.columns, &incoming.columns);
         }
         for (k, v) in incoming.metadata {
+            let incoming_empty = match &v {
+                serde_json::Value::Null => true,
+                serde_json::Value::String(s) => s.trim().is_empty(),
+                _ => false,
+            };
+            if incoming_empty {
+                if let Some(existing) = self.metadata.get(&k) {
+                    let existing_empty = match existing {
+                        serde_json::Value::Null => true,
+                        serde_json::Value::String(s) => s.trim().is_empty(),
+                        _ => false,
+                    };
+                    if !existing_empty {
+                        continue;
+                    }
+                }
+            }
             self.metadata.insert(k, v);
         }
     }

@@ -204,6 +204,8 @@ export const FilterRibbon: React.FC<FilterRibbonProps> = ({
                 ["+rv_likviditet_seg_aggr+2", "All upstream + 2 hops downstream"],
                 ["schema:raw_vault,marts", "Multi-schema filter"],
                 ["layer:source,mart -mat:view", "Include layers, exclude views"],
+                ["strategy:merge lang:python", "Filter by write strategy or language"],
+                ["cache:full", "Filter Denodo cached views"],
                 ["tag:regulatory owner:treasury*", "Tag + owner wildcard match"],
               ].map(([ex, desc]) => (
                 <button

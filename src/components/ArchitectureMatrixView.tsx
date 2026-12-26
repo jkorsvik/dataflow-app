@@ -3,6 +3,7 @@ import { ArrowRight, Crosshair, ExternalLink, Grid3X3, Search, X } from "lucide-
 import {
   computeArchitectureMatrix,
   type ArchitectureMatrixCell,
+  type MatrixColAxis,
   type MatrixRowAxis,
 } from "../lib/architectureMetrics";
 import {
@@ -20,7 +21,12 @@ interface ArchitectureMatrixViewProps {
   selectedId: string | null;
   onSelectNode: (nodeId: string) => void;
   onFocusNode: (nodeId: string) => void;
-  onOpenCellInGraph: (rowAxis: MatrixRowAxis, row: string, layer: string) => void;
+  onOpenCellInGraph: (
+    rowAxis: MatrixRowAxis,
+    row: string,
+    colKey: string,
+    colAxis: MatrixColAxis,
+  ) => void;
 }
 
 export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
@@ -34,15 +40,37 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
   onOpenCellInGraph,
 }) => {
   const [rowAxis, setRowAxis] = useState<MatrixRowAxis>("schema");
+  const [colAxis, setColAxis] = useState<MatrixColAxis>("layer");
   const [searchTerm, setSearchTerm] = useState("");
   const [hoveredCellKey, setHoveredCellKey] = useState<string | null>(null);
   const [activeCellKey, setActiveCellKey] = useState<string | null>(null);
 
   const matrix = useMemo(
     () =>
-      computeArchitectureMatrix(graph, visibleNodes, visibleEdges, rowAxis, blastRadiusMap),
-    [graph, visibleNodes, visibleEdges, rowAxis, blastRadiusMap],
+      computeArchitectureMatrix(
+        graph,
+        visibleNodes,
+        visibleEdges,
+        rowAxis,
+        blastRadiusMap,
+        colAxis,
+      ),
+    [graph, visibleNodes, visibleEdges, rowAxis, blastRadiusMap, colAxis],
   );
+
+  const getColMeta = (key: string) => {
+    if (colAxis === "materialization") {
+      return (
+        MATERIALIZATION_META[key] ?? {
+          key,
+          label: key === "other" ? "Other" : key,
+          short: key.toUpperCase(),
+          accent: "#94a3b8",
+        }
+      );
+    }
+    return OBJECT_CLASS_META[key] ?? OBJECT_CLASS_META.unknown;
+  };
 
   const filteredRows = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -66,7 +94,7 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
     <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--df-bg)]">
       {/* Header Controls */}
       <div className="px-4 py-2.5 border-b border-[var(--df-border)] bg-[var(--df-surface)] flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
           <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--df-text)]">
             <Grid3X3 className="w-4 h-4 text-[var(--df-accent)]" />
             <span>Architecture Matrix</span>
@@ -96,8 +124,33 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
               </button>
             ))}
           </div>
+          <div className="inline-flex items-center rounded-lg border border-[var(--df-border)] bg-[var(--df-surface-2)] p-0.5 text-[11px]">
+            {(
+              [
+                ["layer", "By Layer"],
+                ["materialization", "By Materialization"],
+              ] as [MatrixColAxis, string][]
+            ).map(([axis, label]) => (
+              <button
+                key={axis}
+                type="button"
+                onClick={() => {
+                  setColAxis(axis);
+                  setActiveCellKey(null);
+                }}
+                className={`px-2.5 py-0.5 rounded-md font-medium transition-colors ${
+                  colAxis === axis
+                    ? "bg-[var(--df-surface)] text-[var(--df-accent)] shadow-sm font-semibold"
+                    : "text-[var(--df-text-muted)] hover:text-[var(--df-text)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <span className="px-2 py-0.5 rounded-md bg-[var(--df-surface-2)] text-[11px] font-mono text-[var(--df-text-muted)]">
-            {filteredRows.length} rows × {matrix.columns.length} layers · {matrix.totalNodes} objects
+            {filteredRows.length} rows × {matrix.columns.length}{" "}
+            {colAxis === "materialization" ? "types" : "layers"} · {matrix.totalNodes} objects
           </span>
         </div>
 
@@ -127,10 +180,10 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
               <thead>
                 <tr>
                   <th className="sticky left-0 top-0 z-20 px-3 py-2 rounded-lg bg-[var(--df-surface)] border border-[var(--df-border)] text-left font-bold uppercase tracking-wider text-[10px] text-[var(--df-text-subtle)] min-w-[170px]">
-                    {rowAxis} ↓ · Layer →
+                    {rowAxis} ↓ · {colAxis === "materialization" ? "Materialization" : "Layer"} →
                   </th>
                   {matrix.columns.map((colKey) => {
-                    const meta = OBJECT_CLASS_META[colKey] ?? OBJECT_CLASS_META.unknown;
+                    const meta = getColMeta(colKey);
                     return (
                       <th
                         key={colKey}
@@ -171,7 +224,7 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
                     {matrix.columns.map((colKey) => {
                       const ck = `${rowKey}\0${colKey}`;
                       const cell = matrix.cells.get(ck);
-                      const colMeta = OBJECT_CLASS_META[colKey] ?? OBJECT_CLASS_META.unknown;
+                      const colMeta = getColMeta(colKey);
                       if (!cell || cell.nodes.length === 0) {
                         return (
                           <td
@@ -183,10 +236,25 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
                       const isActive = activeCellKey === ck;
                       const isUp = !!hoverLinks?.upstreamCells.has(ck);
                       const isDown = !!hoverLinks?.downstreamCells.has(ck);
-                      const topMats = Object.entries(cell.matBreakdown)
-                        .filter(([m]) => m !== "other")
-                        .sort((a, b) => b[1] - a[1])
-                        .slice(0, 2);
+                      const subSummary =
+                        colAxis === "materialization"
+                          ? Object.entries(cell.classBreakdown)
+                              .sort((a, b) => b[1] - a[1])
+                              .slice(0, 2)
+                              .map(
+                                ([c, cnt]) =>
+                                  `${OBJECT_CLASS_META[c]?.short ?? c.toUpperCase()} ${cnt}`,
+                              )
+                              .join(" · ")
+                          : Object.entries(cell.matBreakdown)
+                              .filter(([m]) => m !== "other")
+                              .sort((a, b) => b[1] - a[1])
+                              .slice(0, 2)
+                              .map(
+                                ([m, cnt]) =>
+                                  `${MATERIALIZATION_META[m]?.short ?? m.toUpperCase()} ${cnt}`,
+                              )
+                              .join(" · ");
 
                       return (
                         <td key={ck}>
@@ -229,14 +297,7 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
                               )}
                             </div>
                             <div className="text-[9.5px] font-mono text-[var(--df-text-muted)] truncate">
-                              {topMats.length > 0
-                                ? topMats
-                                    .map(
-                                      ([m, cnt]) =>
-                                        `${MATERIALIZATION_META[m]?.short ?? m.toUpperCase()} ${cnt}`,
-                                    )
-                                    .join(" · ")
-                                : cell.nodes[0]?.label}
+                              {subSummary || cell.nodes[0]?.label}
                             </div>
                           </button>
                         </td>
@@ -258,8 +319,7 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
                   {rowAxis}: {activeCell.row}
                 </div>
                 <div className="text-sm font-bold text-[var(--df-text)] truncate">
-                  {OBJECT_CLASS_META[activeCell.col]?.label ?? activeCell.col} (
-                  {activeCell.nodes.length})
+                  {getColMeta(activeCell.col).label} ({activeCell.nodes.length})
                 </div>
               </div>
               <button
@@ -274,7 +334,9 @@ export const ArchitectureMatrixView: React.FC<ArchitectureMatrixViewProps> = ({
             <div className="px-3 py-2 border-b border-[var(--df-border)]">
               <button
                 type="button"
-                onClick={() => onOpenCellInGraph(rowAxis, activeCell.row, activeCell.col)}
+                onClick={() =>
+                  onOpenCellInGraph(rowAxis, activeCell.row, activeCell.col, colAxis)
+                }
                 className="w-full h-8 px-2.5 rounded-lg bg-[var(--df-accent)] text-white text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:opacity-95"
               >
                 <ExternalLink className="w-3.5 h-3.5" />

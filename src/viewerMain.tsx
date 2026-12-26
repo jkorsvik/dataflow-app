@@ -13,7 +13,7 @@ import { SchemaCouplingView } from "./components/SchemaCouplingView";
 import { SearchPalette } from "./components/SearchPalette";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
-import type { CouplingAxis, MatrixRowAxis } from "./lib/architectureMetrics";
+import type { CouplingAxis, MatrixColAxis, MatrixRowAxis } from "./lib/architectureMetrics";
 import {
   applyEditsToGraph,
   computeBlastRadiusMap,
@@ -65,6 +65,7 @@ const DEFAULT_FILTERS: FilterState = {
   classes: [],
   excludedClasses: [],
   materializations: [],
+  excludedMaterializations: [],
   databases: [],
   excludedDatabases: [],
   schemas: [],
@@ -273,6 +274,7 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
       (filters.classes?.length ?? 0) > 0 ||
       (filters.excludedClasses?.length ?? 0) > 0 ||
       (filters.materializations?.length ?? 0) > 0 ||
+      (filters.excludedMaterializations?.length ?? 0) > 0 ||
       (filters.databases?.length ?? 0) > 0 ||
       (filters.excludedDatabases?.length ?? 0) > 0 ||
       (filters.schemas?.length ?? 0) > 0 ||
@@ -462,21 +464,32 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
   );
 
   const handleOpenCellInGraph = useCallback(
-    (rowAxis: MatrixRowAxis, row: string, layer: string) => {
+    (rowAxis: MatrixRowAxis, row: string, colKey: string, colAxis: MatrixColAxis = "layer") => {
       if (!effectiveGraph) return;
       const adaptive = getAdaptiveGraphDefaults(effectiveGraph);
+      const colPatch: Partial<FilterState> =
+        colAxis === "materialization"
+          ? {
+              materializations: colKey === "other" ? [] : [colKey],
+              classes: [],
+              colorLens: "materialization",
+            }
+          : {
+              classes: [colKey],
+              materializations: [],
+            };
       let patch: Partial<FilterState>;
       if (rowAxis === "database") {
         patch = {
           databases: [row],
-          classes: [layer],
+          ...colPatch,
           groupBy: "schema",
           groupBySchema: true,
         };
       } else if (rowAxis === "schema") {
         patch = {
           schemas: [row],
-          classes: [layer],
+          ...colPatch,
           groupBy: "none",
           groupBySchema: false,
         };
@@ -487,14 +500,14 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
           const quoted = /[\s]/.test(row) ? `group:"${row}"` : `group:${row}`;
           patch = {
             selectorQuery: quoted,
-            classes: [layer],
+            ...colPatch,
             groupBy: "schema",
             groupBySchema: true,
           };
         } else if (hasFolder) {
           patch = {
             folders: [row],
-            classes: [layer],
+            ...colPatch,
             groupBy: "folder",
             folderDepth: 1,
             groupBySchema: false,
@@ -502,7 +515,7 @@ const ViewerApp: React.FC<{ payload: ViewerPayload | null }> = ({ payload }) => 
         } else {
           patch = {
             schemas: [row],
-            classes: [layer],
+            ...colPatch,
             groupBy: "schema",
             groupBySchema: true,
           };

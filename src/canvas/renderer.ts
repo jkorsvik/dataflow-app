@@ -2,6 +2,9 @@ import { resolveNodeLensColor } from "../lib/architectureMetrics";
 import {
   EDGE_KIND_META,
   getNodeDisplayMeta,
+  getNodeLanguage,
+  isPersistentAutoMaterialization,
+  isVirtualMaterialization,
   OBJECT_CLASS_META,
   TRANSFORM_COLORS,
 } from "../lib/graphUtils";
@@ -662,7 +665,10 @@ function drawNodeCard(
   traceColSet: Set<string>,
 ): void {
   const { node } = ln;
-  const { classMeta, matMeta } = getNodeDisplayMeta(node);
+  const { classMeta, materialization, matMeta } = getNodeDisplayMeta(node);
+  const isVirtual = !ln.isCluster && isVirtualMaterialization(materialization);
+  const isPersistentAuto = !ln.isCluster && isPersistentAutoMaterialization(materialization);
+  const isPython = !ln.isCluster && getNodeLanguage(node) === "python";
   const lens = state.colorLens;
   const accent =
     ln.isCluster && (!lens || lens === "layer" || lens === "materialization")
@@ -724,6 +730,10 @@ function drawNodeCard(
     ctx.setLineDash([4, 3]);
     ctx.strokeStyle = accent;
     ctx.lineWidth = isHovered ? 1.8 : 1.4;
+  } else if (isVirtual) {
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = isHovered ? accent : (matMeta?.accent ?? pal.cardBorder);
+    ctx.lineWidth = isHovered ? 1.7 : 1.25;
   } else if (isHovered) {
     ctx.strokeStyle = accent;
     ctx.lineWidth = 1.6;
@@ -734,12 +744,17 @@ function drawNodeCard(
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Left jewel accent bar
+  // Left jewel accent bar (double-accent stripe for persistent auto/incremental/MV/dynamic objects)
   ctx.save();
   roundRectPath(ctx, ln.x, ln.y, ln.width, ln.height, 10);
   ctx.clip();
   ctx.fillStyle = isDropped ? "#ef4444" : accent;
   ctx.fillRect(ln.x, ln.y, ln.isCluster ? 5 : 4, ln.height);
+  if (isPersistentAuto && !isDropped) {
+    ctx.globalAlpha = (isDimmed ? 0.18 : 1) * 0.72;
+    ctx.fillStyle = matMeta?.accent ?? accent;
+    ctx.fillRect(ln.x + 6, ln.y, 1.5, ln.height);
+  }
   ctx.restore();
 
   // LOD Tier 1 (< 0.28): High-contrast macro pill with dynamic zoom-compensated typography
@@ -753,8 +768,10 @@ function drawNodeCard(
       ctx.globalAlpha = (isDimmed ? 0.18 : 1) * 0.72;
       ctx.strokeStyle = accent;
       ctx.lineWidth = 1.8;
+      if (isVirtual) ctx.setLineDash([4, 3]);
       roundRectPath(ctx, ln.x, ln.y, ln.width, ln.height, 10);
       ctx.stroke();
+      ctx.setLineDash([]);
     }
 
     ctx.globalAlpha = isDimmed ? 0.18 : 1;
@@ -784,7 +801,7 @@ function drawNodeCard(
     return;
   }
 
-  // LOD Tier 2 (0.28 .. 0.55): Frame + 12px badge + 16px bold title + 11.5px subtitle
+  // LOD Tier 2 (0.28 .. 0.55): Frame + 12px badge + mat/PY pill + 16px bold title + 11.5px subtitle
   if (scale < 0.55) {
     const shortTag = ln.isCluster ? `${ln.clusterCount ?? ln.memberCount}×` : classMeta.short;
     ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -796,6 +813,31 @@ function drawNodeCard(
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText(shortTag, ln.x + 18, ln.y + 18);
+
+    let t2x = ln.x + 12 + tw + 5;
+    if (!ln.isCluster && matMeta && matMeta.short !== classMeta.short) {
+      ctx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const mw = ctx.measureText(matMeta.short).width + 10;
+      if (t2x + mw < ln.x + ln.width - 14) {
+        roundRectPath(ctx, t2x, ln.y + 9, mw, 17, 4);
+        ctx.fillStyle = pal.pillBg;
+        ctx.fill();
+        ctx.fillStyle = matMeta.accent;
+        ctx.fillText(matMeta.short, t2x + 5, ln.y + 18);
+        t2x += mw + 5;
+      }
+    }
+    if (isPython) {
+      ctx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const pw = ctx.measureText("PY").width + 10;
+      if (t2x + pw < ln.x + ln.width - 10) {
+        roundRectPath(ctx, t2x, ln.y + 9, pw, 17, 4);
+        ctx.fillStyle = "rgba(245, 158, 11, 0.20)";
+        ctx.fill();
+        ctx.fillStyle = "#f59e0b";
+        ctx.fillText("PY", t2x + 5, ln.y + 18);
+      }
+    }
 
     ctx.font = "700 16px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
     ctx.fillStyle = pal.text;
@@ -832,7 +874,7 @@ function drawNodeCard(
   ctx.textBaseline = "middle";
   ctx.fillText(badgeText, ln.x + 18, ln.y + 18);
 
-  // Materialization / Boundary STUB badge pill next to class badge when applicable
+  // Materialization / PY / Boundary STUB badge pill next to class badge when applicable
   let rightOfBadgesX = ln.x + 12 + badgeW + 5;
   if (!ln.isCluster && matMeta && matMeta.short !== classMeta.short) {
     ctx.font = "700 8.5px ui-monospace, SFMono-Regular, Menlo, monospace";
@@ -844,6 +886,18 @@ function drawNodeCard(
       ctx.fillStyle = matMeta.accent;
       ctx.fillText(matMeta.short, rightOfBadgesX + 5, ln.y + 18);
       rightOfBadgesX += matW + 5;
+    }
+  }
+  if (isPython) {
+    ctx.font = "700 8px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const pyW = ctx.measureText("PY").width + 8;
+    if (rightOfBadgesX + pyW < ln.x + ln.width - 70) {
+      roundRectPath(ctx, rightOfBadgesX, ln.y + 10, pyW, 15, 4);
+      ctx.fillStyle = "rgba(245, 158, 11, 0.22)";
+      ctx.fill();
+      ctx.fillStyle = "#f59e0b";
+      ctx.fillText("PY", rightOfBadgesX + 4, ln.y + 18);
+      rightOfBadgesX += pyW + 5;
     }
   }
   if (!ln.isCluster && isBoundary) {
