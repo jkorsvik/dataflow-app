@@ -2,12 +2,15 @@ import {
   bfsLineage,
   buildAdjacency,
   getNodeAccess,
+  getNodeCacheMode,
   getNodeDatabase,
   getNodeGroup,
+  getNodeLanguage,
   getNodeMaterialization,
   getNodeObjectClass,
   getNodeOwner,
   getNodePackage,
+  getNodeStrategy,
   nodeSchemaKey,
 } from "./graphUtils";
 import type { DataFlowGraph, GraphNode } from "../types/graph";
@@ -30,6 +33,10 @@ const KNOWN_SELECTOR_KEYS = new Set([
   "class",
   "mat",
   "materialized",
+  "strategy",
+  "lang",
+  "language",
+  "cache",
   "tag",
   "tags",
   "owner",
@@ -137,6 +144,31 @@ function matchKeyValueClause(
         case "mat":
         case "materialized":
           matched = matchValue(getNodeMaterialization(n), v);
+          break;
+        case "strategy":
+          matched = matchValue(getNodeStrategy(n), v);
+          break;
+        case "lang":
+        case "language": {
+          const explicit = getNodeLanguage(n);
+          const inferred =
+            explicit ||
+            ([
+              "dbt_model",
+              "table",
+              "view",
+              "materialized_view",
+              "dynamic_table",
+              "function",
+              "procedure",
+            ].includes(n.type)
+              ? "sql"
+              : "");
+          matched = matchValue(inferred, v);
+          break;
+        }
+        case "cache":
+          matched = matchValue(getNodeCacheMode(n), v);
           break;
         case "tag":
         case "tags":

@@ -18,10 +18,18 @@ import {
 } from "lucide-react";
 import {
   getNodeAccess,
+  getNodeCacheMode,
   getNodeDisplayMeta,
   getNodeGroup,
+  getNodeLanguage,
+  getNodeOnSchemaChange,
   getNodeOwner,
   getNodePackage,
+  getNodeSchedule,
+  getNodeStrategy,
+  getNodeTargetLag,
+  getNodeUniqueKey,
+  isNodeContractEnforced,
   nodeSchemaKey,
   TRANSFORM_COLORS,
 } from "../lib/graphUtils";
@@ -124,6 +132,25 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const group = getNodeGroup(node);
   const pkg = getNodePackage(node);
   const access = getNodeAccess(node);
+  const strategy = getNodeStrategy(node);
+  const language = getNodeLanguage(node);
+  const targetLag = getNodeTargetLag(node);
+  const uniqueKey = getNodeUniqueKey(node);
+  const cacheMode = getNodeCacheMode(node);
+  const schedule = getNodeSchedule(node);
+  const onSchemaChange = getNodeOnSchemaChange(node);
+  const contractEnforced = isNodeContractEnforced(node);
+  const hasPhysicalMeta = Boolean(
+    matMeta ||
+      strategy ||
+      uniqueKey ||
+      language ||
+      targetLag ||
+      cacheMode ||
+      schedule ||
+      onSchemaChange ||
+      contractEnforced,
+  );
   const schemaKey = nodeSchemaKey(node) || node.schema || node.database;
 
   return (
@@ -145,6 +172,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   style={{ color: matMeta.accent }}
                 >
                   {matMeta.short}
+                </span>
+              )}
+              {language === "python" && (
+                <span className="text-[10px] font-bold font-mono uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-500 border border-amber-500/35">
+                  PY
                 </span>
               )}
               {isBoundary && (
@@ -251,6 +283,112 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <GitMerge className="w-3.5 h-3.5 text-[var(--df-accent)] shrink-0" />
               <span>Tip: Shift+Click any other node on the canvas to trace all directed paths.</span>
             </div>
+
+            {hasPhysicalMeta && (
+              <div className="rounded-xl border border-[var(--df-border)] bg-[var(--df-surface-2)] p-2.5 space-y-1.5 text-[11px]">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--df-text-subtle)] pb-1 border-b border-[var(--df-border)]">
+                  Physical / Execution
+                </div>
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                  {matMeta && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Materialization
+                      </div>
+                      <div
+                        className="font-semibold truncate"
+                        style={{ color: matMeta.accent }}
+                        title={matMeta.label}
+                      >
+                        {matMeta.label}
+                      </div>
+                    </div>
+                  )}
+                  {strategy && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Strategy
+                      </div>
+                      <div className="font-mono uppercase text-[var(--df-text)] truncate" title={strategy}>
+                        {strategy}
+                      </div>
+                    </div>
+                  )}
+                  {uniqueKey && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Unique Key
+                      </div>
+                      <div className="font-mono text-[var(--df-text)] truncate" title={uniqueKey}>
+                        {uniqueKey}
+                      </div>
+                    </div>
+                  )}
+                  {language && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Language
+                      </div>
+                      <div
+                        className={`font-mono uppercase font-semibold truncate ${
+                          language === "python" ? "text-amber-500" : "text-[var(--df-text)]"
+                        }`}
+                      >
+                        {language === "python" ? "PY (Python)" : language}
+                      </div>
+                    </div>
+                  )}
+                  {targetLag && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Target Lag
+                      </div>
+                      <div className="font-mono text-cyan-500 truncate" title={targetLag}>
+                        {targetLag}
+                      </div>
+                    </div>
+                  )}
+                  {cacheMode && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Cache Mode
+                      </div>
+                      <div className="font-mono uppercase text-emerald-500 truncate">
+                        {cacheMode}
+                      </div>
+                    </div>
+                  )}
+                  {schedule && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Schedule
+                      </div>
+                      <div className="font-mono text-[var(--df-text)] truncate" title={schedule}>
+                        {schedule}
+                      </div>
+                    </div>
+                  )}
+                  {onSchemaChange && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Schema Change
+                      </div>
+                      <div className="font-mono text-[var(--df-text)] truncate" title={onSchemaChange}>
+                        {onSchemaChange}
+                      </div>
+                    </div>
+                  )}
+                  {contractEnforced && (
+                    <div className="min-w-0">
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--df-text-subtle)]">
+                        Contract
+                      </div>
+                      <div className="font-mono font-semibold text-emerald-500">Enforced</div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {(blastRadius !== undefined || owner || group || pkg || access) && (
               <div className="rounded-xl border border-[var(--df-border)] bg-[var(--df-surface-2)] p-2.5 grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">

@@ -39,6 +39,7 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
     classes: [],
     excludedClasses: [],
     materializations: [],
+    excludedMaterializations: [],
     databases: [],
     excludedDatabases: [],
     schemas: [],
@@ -87,6 +88,20 @@ export function getSavedViewPresets(graph: DataFlowGraph): ViewPreset[] {
         groupBy: "layer",
         groupBySchema: false,
         colorLens: "layer",
+      },
+    },
+    {
+      id: "materialization_lens",
+      label: "Materialization Lens",
+      description: "Color every node by physical execution type (table, incremental, view, dynamic, proc)",
+      viewMode: "graph",
+      collapseAll: false,
+      clearFocus: true,
+      patch: {
+        ...resetPatch,
+        colorLens: "materialization",
+        groupBy: graph.dialect === "dbt" ? "layer" : adaptive.groupBy,
+        groupBySchema: adaptive.groupBy === "schema",
       },
     },
     {

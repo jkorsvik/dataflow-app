@@ -49,6 +49,48 @@ export const NODE_TYPE_META: Record<NodeType, NodeTypeMeta> = {
     tintDark: "rgba(167, 139, 250, 0.15)",
     tintLight: "#ede9fe",
   },
+  dynamic_table: {
+    label: "Dynamic Table",
+    short: "DYN",
+    accent: "#06b6d4",
+    tintDark: "rgba(6, 182, 212, 0.15)",
+    tintLight: "#cffafe",
+  },
+  function: {
+    label: "Function",
+    short: "FN",
+    accent: "#14b8a6",
+    tintDark: "rgba(20, 184, 166, 0.15)",
+    tintLight: "#ccfbf1",
+  },
+  procedure: {
+    label: "Procedure",
+    short: "PROC",
+    accent: "#f97316",
+    tintDark: "rgba(249, 115, 22, 0.15)",
+    tintLight: "#ffedd5",
+  },
+  stream: {
+    label: "Stream",
+    short: "STRM",
+    accent: "#eab308",
+    tintDark: "rgba(234, 179, 8, 0.15)",
+    tintLight: "#fef9c3",
+  },
+  task: {
+    label: "Task",
+    short: "TASK",
+    accent: "#f43f5e",
+    tintDark: "rgba(244, 63, 94, 0.15)",
+    tintLight: "#ffe4e6",
+  },
+  stage: {
+    label: "Stage",
+    short: "STG",
+    accent: "#78716c",
+    tintDark: "rgba(120, 113, 108, 0.18)",
+    tintLight: "#f5f5f4",
+  },
   cte: {
     label: "CTE",
     short: "CTE",
@@ -105,6 +147,13 @@ export const NODE_TYPE_META: Record<NodeType, NodeTypeMeta> = {
     tintDark: "rgba(192, 132, 252, 0.15)",
     tintLight: "#f3e8ff",
   },
+  dbt_analysis: {
+    label: "dbt Analysis",
+    short: "ANL",
+    accent: "#67e8f9",
+    tintDark: "rgba(103, 232, 249, 0.14)",
+    tintLight: "#cffafe",
+  },
   dbt_exposure: {
     label: "dbt Exposure",
     short: "EXP",
@@ -118,6 +167,13 @@ export const NODE_TYPE_META: Record<NodeType, NodeTypeMeta> = {
     accent: "#facc15",
     tintDark: "rgba(250, 204, 21, 0.14)",
     tintLight: "#fef9c3",
+  },
+  dbt_saved_query: {
+    label: "Saved Query",
+    short: "SQ",
+    accent: "#e879f9",
+    tintDark: "rgba(232, 121, 249, 0.15)",
+    tintLight: "#fae8ff",
   },
   dbt_semantic_model: {
     label: "Semantic Model",
@@ -256,33 +312,41 @@ export const OBJECT_CLASS_META: Record<string, ObjectClassMeta> = {
     tintDark: "rgba(250, 204, 21, 0.15)",
     tintLight: "#fef9c3",
   },
+  saved_query: { ...NODE_TYPE_META.dbt_saved_query, key: "saved_query", order: 12 },
   exposure: {
     key: "exposure",
     label: "Exposure",
     short: "EXP",
-    order: 12,
+    order: 13,
     accent: "#f472b6",
     tintDark: "rgba(244, 114, 182, 0.16)",
     tintLight: "#fce7f3",
   },
+  analysis: { ...NODE_TYPE_META.dbt_analysis, key: "analysis", order: 14 },
   model: {
     key: "model",
     label: "dbt Model",
     short: "MDL",
-    order: 13,
+    order: 15,
     accent: "#fb923c",
     tintDark: "rgba(251, 146, 60, 0.15)",
     tintLight: "#ffedd5",
   },
+  stage: { ...NODE_TYPE_META.stage, key: "stage", order: 0 },
   datasource: { ...NODE_TYPE_META.datasource, key: "datasource", order: 0 },
   wrapper: { ...NODE_TYPE_META.wrapper, key: "wrapper", order: 1 },
   base_view: { ...NODE_TYPE_META.base_view, key: "base_view", order: 2 },
   table: { ...NODE_TYPE_META.table, key: "table", order: 3 },
+  stream: { ...NODE_TYPE_META.stream, key: "stream", order: 4 },
   view: { ...NODE_TYPE_META.view, key: "view", order: 5 },
+  task: { ...NODE_TYPE_META.task, key: "task", order: 6 },
+  function: { ...NODE_TYPE_META.function, key: "function", order: 7 },
+  procedure: { ...NODE_TYPE_META.procedure, key: "procedure", order: 7 },
   materialized_view: { ...NODE_TYPE_META.materialized_view, key: "materialized_view", order: 8 },
-  cte: { ...NODE_TYPE_META.cte, key: "cte", order: 14 },
-  external: { ...NODE_TYPE_META.external, key: "external", order: 15 },
-  unknown: { ...NODE_TYPE_META.unknown, key: "unknown", order: 16 },
+  dynamic_table: { ...NODE_TYPE_META.dynamic_table, key: "dynamic_table", order: 9 },
+  cte: { ...NODE_TYPE_META.cte, key: "cte", order: 16 },
+  external: { ...NODE_TYPE_META.external, key: "external", order: 17 },
+  unknown: { ...NODE_TYPE_META.unknown, key: "unknown", order: 18 },
 };
 
 export interface MaterializationMeta {
@@ -295,12 +359,36 @@ export interface MaterializationMeta {
 export const MATERIALIZATION_META: Record<string, MaterializationMeta> = {
   table: { key: "table", label: "Table", short: "TABLE", accent: "#38bdf8" },
   incremental: { key: "incremental", label: "Incremental", short: "INCR", accent: "#a855f7" },
-  view: { key: "view", label: "View", short: "VIEW", accent: "#10b981" },
+  microbatch: { key: "microbatch", label: "Microbatch", short: "BATCH", accent: "#9333ea" },
+  dynamic_table: { key: "dynamic_table", label: "Dynamic Table", short: "DYN", accent: "#06b6d4" },
+  streaming_table: { key: "streaming_table", label: "Streaming Table", short: "STRM TBL", accent: "#0284c7" },
   materialized_view: { key: "materialized_view", label: "Mat View", short: "MV", accent: "#8b5cf6" },
+  materialized_table: { key: "materialized_table", label: "Mat Table", short: "MTBL", accent: "#7c3aed" },
+  summary: { key: "summary", label: "Summary", short: "SUMM", accent: "#0891b2" },
+  view: { key: "view", label: "View", short: "VIEW", accent: "#10b981" },
+  secure_view: { key: "secure_view", label: "Secure View", short: "SEC VW", accent: "#059669" },
+  temp_view: { key: "temp_view", label: "Temp View", short: "TMP VW", accent: "#34d399" },
+  base_view: { key: "base_view", label: "Base View", short: "BV", accent: "#60a5fa" },
+  interface_view: { key: "interface_view", label: "Interface View", short: "IFACE", accent: "#3b82f6" },
   ephemeral: { key: "ephemeral", label: "Ephemeral", short: "EPHEM", accent: "#94a3b8" },
-  dynamic_table: { key: "dynamic_table", label: "Dyn Table", short: "DYN", accent: "#06b6d4" },
+  temp_table: { key: "temp_table", label: "Temp Table", short: "TMP TBL", accent: "#64748b" },
+  transient_table: { key: "transient_table", label: "Transient Table", short: "TRANS", accent: "#0ea5e9" },
+  external_table: { key: "external_table", label: "External Table", short: "EXT TBL", accent: "#94a3b8" },
+  foreign_table: { key: "foreign_table", label: "Foreign Table", short: "FDW", accent: "#64748b" },
+  iceberg_table: { key: "iceberg_table", label: "Iceberg Table", short: "ICE", accent: "#38bdf8" },
+  unlogged_table: { key: "unlogged_table", label: "Unlogged Table", short: "UNLOG", accent: "#f59e0b" },
+  remote_table: { key: "remote_table", label: "Remote Table", short: "REM", accent: "#64748b" },
   seed: { key: "seed", label: "Seed CSV", short: "SEED", accent: "#84cc16" },
   snapshot: { key: "snapshot", label: "Snapshot", short: "SNAP", accent: "#c084fc" },
+  analysis: { key: "analysis", label: "Analysis", short: "ANL", accent: "#67e8f9" },
+  saved_query: { key: "saved_query", label: "Saved Query", short: "SQ", accent: "#e879f9" },
+  function: { key: "function", label: "Function", short: "FN", accent: "#14b8a6" },
+  table_function: { key: "table_function", label: "Table Function", short: "TBL FN", accent: "#0d9488" },
+  macro: { key: "macro", label: "Macro", short: "MACRO", accent: "#2dd4bf" },
+  procedure: { key: "procedure", label: "Procedure", short: "PROC", accent: "#f97316" },
+  stream: { key: "stream", label: "Stream", short: "STRM", accent: "#eab308" },
+  task: { key: "task", label: "Task", short: "TASK", accent: "#f43f5e" },
+  stage: { key: "stage", label: "Stage", short: "STAGE", accent: "#78716c" },
 };
 
 export interface EdgeKindMeta {
@@ -366,10 +454,85 @@ export function getNodeMaterialization(node: GraphNode): string {
   if (metaMat) return metaMat;
   if (node.type === "dbt_seed") return "seed";
   if (node.type === "dbt_snapshot") return "snapshot";
-  if (node.type === "table" || node.type === "base_view") return "table";
+  if (node.type === "dbt_analysis") return "analysis";
+  if (node.type === "dbt_saved_query") return "saved_query";
+  if (node.type === "table") return "table";
+  if (node.type === "base_view") return "base_view";
   if (node.type === "view") return "view";
   if (node.type === "materialized_view") return "materialized_view";
+  if (node.type === "dynamic_table") return "dynamic_table";
+  if (node.type === "function") return "function";
+  if (node.type === "procedure") return "procedure";
+  if (node.type === "stream") return "stream";
+  if (node.type === "task") return "task";
+  if (node.type === "stage") return "stage";
   return "";
+}
+
+export function getNodeStrategy(node: GraphNode): string {
+  return String(node.metadata?.incremental_strategy ?? node.metadata?.snapshot_strategy ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+export function getNodeLanguage(node: GraphNode): string {
+  return String(node.metadata?.language ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+export function getNodeTargetLag(node: GraphNode): string {
+  return String(node.metadata?.target_lag ?? "").trim();
+}
+
+export function getNodeUniqueKey(node: GraphNode): string {
+  const raw = node.metadata?.unique_key;
+  if (Array.isArray(raw)) return raw.map((x) => String(x)).join(", ");
+  return String(raw ?? "").trim();
+}
+
+export function getNodeCacheMode(node: GraphNode): string {
+  return String(node.metadata?.cache_mode ?? "")
+    .trim()
+    .toLowerCase();
+}
+
+export function getNodeSchedule(node: GraphNode): string {
+  return String(node.metadata?.schedule ?? "").trim();
+}
+
+export function getNodeOnSchemaChange(node: GraphNode): string {
+  return String(node.metadata?.on_schema_change ?? "").trim();
+}
+
+export function isNodeContractEnforced(node: GraphNode): boolean {
+  const raw = node.metadata?.contract_enforced;
+  return raw === true || String(raw ?? "").trim().toLowerCase() === "true";
+}
+
+const VIRTUAL_MATERIALIZATIONS = new Set([
+  "ephemeral",
+  "temp_table",
+  "temp_view",
+  "transient_table",
+]);
+
+const PERSISTENT_AUTO_MATERIALIZATIONS = new Set([
+  "materialized_view",
+  "incremental",
+  "dynamic_table",
+  "streaming_table",
+  "microbatch",
+  "summary",
+  "materialized_table",
+]);
+
+export function isVirtualMaterialization(mat: string): boolean {
+  return VIRTUAL_MATERIALIZATIONS.has(mat.trim().toLowerCase());
+}
+
+export function isPersistentAutoMaterialization(mat: string): boolean {
+  return PERSISTENT_AUTO_MATERIALIZATIONS.has(mat.trim().toLowerCase());
 }
 
 export function getNodeObjectClass(node: GraphNode): string {
@@ -381,6 +544,8 @@ export function getNodeObjectClass(node: GraphNode): string {
   if (node.type === "dbt_source") return "source";
   if (node.type === "dbt_seed") return "seed";
   if (node.type === "dbt_snapshot") return "snapshot";
+  if (node.type === "dbt_analysis") return "analysis";
+  if (node.type === "dbt_saved_query") return "saved_query";
   if (node.type === "dbt_semantic_model") return "semantic";
   if (node.type === "dbt_metric") return "metric";
   if (node.type === "dbt_exposure") return "exposure";
@@ -471,6 +636,8 @@ export function getNodeFolderAtDepth(node: GraphNode, depth: FolderDepth = 0): s
   }
   if (node.type === "dbt_seed") return "seeds";
   if (node.type === "dbt_snapshot") return "snapshots";
+  if (node.type === "dbt_analysis") return "analyses";
+  if (node.type === "dbt_saved_query") return "saved_queries";
   if (node.type === "dbt_exposure") return "exposures";
   if (node.type === "dbt_metric") return "metrics";
   if (node.type === "dbt_semantic_model") return "semantic_models";
@@ -982,6 +1149,7 @@ export function filterAndFocusGraph(
   const classIncludes = filters.classes ?? [];
   const classExcludes = new Set(filters.excludedClasses ?? []);
   const matIncludes = filters.materializations ?? [];
+  const matExcludes = new Set(filters.excludedMaterializations ?? []);
   const tagIncludes = filters.tags ?? [];
   const tagExcludes = new Set(filters.excludedTags ?? []);
   const ownerIncludes = new Set(filters.owners ?? []);
@@ -1028,7 +1196,9 @@ export function filterAndFocusGraph(
     if (classIncludes.length > 0 && !classIncludes.includes(cls)) continue;
     if (classExcludes.has(cls)) continue;
 
-    if (matIncludes.length > 0 && !matIncludes.includes(getNodeMaterialization(n))) continue;
+    const mat = getNodeMaterialization(n);
+    if (matIncludes.length > 0 && !matIncludes.includes(mat)) continue;
+    if (matExcludes.has(mat)) continue;
 
     const dbKey = getNodeDatabase(n);
     if (dbIncludes.size > 0 && !dbIncludes.has(dbKey)) continue;
@@ -1202,16 +1372,25 @@ export function computeDropScript(
     return lines.join("\n");
   }
 
+  const nonDroppable = new Set([
+    "cte",
+    "dbt_exposure",
+    "dbt_metric",
+    "dbt_semantic_model",
+    "dbt_analysis",
+    "dbt_saved_query",
+    "datasource",
+  ]);
   const dropSet = new Set<string>(resolved);
   if (includeDependents) {
     const { down } = buildAdjacency(graph.nodes, graph.edges);
     for (const tid of resolved) {
       for (const d of bfsLineage(down, tid, null)) {
         const dn = nodeMap.get(d);
-        if (
-          dn &&
-          !["cte", "dbt_exposure", "dbt_metric", "dbt_semantic_model"].includes(dn.type)
-        ) {
+        const dMat = String(dn?.metadata?.materialized ?? "")
+          .trim()
+          .toLowerCase();
+        if (dn && dMat !== "ephemeral" && !nonDroppable.has(dn.type)) {
           dropSet.add(d);
         }
       }
@@ -1254,20 +1433,48 @@ export function computeDropScript(
   for (const id of topo.reverse()) {
     const node = nodeMap.get(id);
     if (!node) continue;
+    const mat = String(node.metadata?.materialized ?? "")
+      .trim()
+      .toLowerCase();
+    if (mat === "ephemeral" || nonDroppable.has(node.type)) continue;
     let kw = "TABLE";
-    if (node.type === "dbt_model") {
-      const mat = String(node.metadata?.materialized ?? "")
-        .trim()
-        .toLowerCase();
-      if (mat === "ephemeral") continue;
-      if (mat === "table" || mat === "incremental") kw = "TABLE";
-      else if (mat === "materialized_view" && dialect !== "snowflake") kw = "MATERIALIZED VIEW";
-      else if (mat === "dynamic_table") kw = "DYNAMIC TABLE";
-      else kw = "VIEW";
-    } else if (node.type === "datasource") kw = "DATASOURCE";
+    if (
+      node.type === "dynamic_table" ||
+      mat === "dynamic_table" ||
+      mat === "streaming_table" ||
+      mat === "summary"
+    ) {
+      if (mat === "streaming_table") kw = "STREAMING TABLE";
+      else if (dialect === "denodo" && mat === "summary") kw = "SUMMARY";
+      else kw = "DYNAMIC TABLE";
+    } else if (mat === "materialized_view" || node.type === "materialized_view") {
+      kw = "MATERIALIZED VIEW";
+    } else if (mat === "external_table") kw = "EXTERNAL TABLE";
+    else if (mat === "foreign_table") kw = "FOREIGN TABLE";
+    else if (dialect === "denodo" && mat === "interface_view") kw = "INTERFACE VIEW";
+    else if (dialect === "denodo" && mat === "materialized_table") kw = "MATERIALIZED TABLE";
+    else if (dialect === "denodo" && mat === "remote_table") kw = "REMOTE TABLE";
+    else if (node.type === "function") kw = mat === "macro" ? "MACRO" : "FUNCTION";
+    else if (node.type === "procedure") kw = "PROCEDURE";
+    else if (node.type === "stream") kw = "STREAM";
+    else if (node.type === "task") kw = "TASK";
+    else if (node.type === "stage") kw = "STAGE";
     else if (node.type === "wrapper") kw = "WRAPPER";
-    else if (node.type === "materialized_view" && dialect !== "snowflake") kw = "MATERIALIZED VIEW";
-    else if (node.type === "view" || node.type === "base_view") kw = "VIEW";
+    else if (
+      node.type === "view" ||
+      node.type === "base_view" ||
+      mat === "view" ||
+      mat === "temp_view" ||
+      mat === "secure_view"
+    ) {
+      kw = "VIEW";
+    } else if (node.type === "dbt_model") {
+      if (mat === "table" || mat === "incremental" || mat === "microbatch") kw = "TABLE";
+      else if (mat === "materialized_view") kw = "MATERIALIZED VIEW";
+      else if (mat === "dynamic_table") kw = "DYNAMIC TABLE";
+      else if (mat === "streaming_table") kw = "STREAMING TABLE";
+      else kw = "VIEW";
+    }
     lines.push(`DROP ${kw} IF EXISTS ${node.full_name}${suffix};`);
   }
 
@@ -1283,18 +1490,37 @@ export function renderMermaid(
   for (const n of graph.nodes) {
     const lbl = n.label.replace(/"/g, "'");
     const mid = safeId(n.id);
-    if (n.type === "table" || n.type === "dbt_seed" || n.type === "datasource") {
+    if (
+      n.type === "table" ||
+      n.type === "dbt_seed" ||
+      n.type === "base_view" ||
+      n.type === "datasource"
+    ) {
       lines.push(`  ${mid}[("${lbl}")]`);
-    } else if (n.type === "cte" || n.type === "wrapper") {
+    } else if (
+      n.type === "cte" ||
+      n.type === "wrapper" ||
+      n.type === "stream" ||
+      n.type === "stage"
+    ) {
       lines.push(`  ${mid}{{"${lbl}"}}`);
     } else if (
+      n.type === "function" ||
+      n.type === "procedure" ||
+      n.type === "task" ||
       n.type === "materialized_view" ||
       n.type === "dbt_snapshot" ||
       n.type === "dbt_semantic_model"
     ) {
       lines.push(`  ${mid}[["${lbl}"]]`);
-    } else if (n.type === "dbt_exposure" || n.type === "dbt_metric") {
+    } else if (
+      n.type === "dynamic_table" ||
+      n.type === "dbt_exposure" ||
+      n.type === "dbt_metric"
+    ) {
       lines.push(`  ${mid}(["${lbl}"])`);
+    } else if (n.type === "dbt_analysis" || n.type === "dbt_saved_query") {
+      lines.push(`  ${mid}("${lbl}")`);
     } else {
       lines.push(`  ${mid}["${lbl}"]`);
     }

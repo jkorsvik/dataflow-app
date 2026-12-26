@@ -14,6 +14,10 @@ import {
   getNodeDisplayMeta,
   getNodeMaterialization,
   getNodeObjectClass,
+  isPersistentAutoMaterialization,
+  isVirtualMaterialization,
+  MATERIALIZATION_META,
+  NODE_TYPE_META,
   pathsBetween,
   renderMermaid,
   traceColumnLineage,
@@ -517,6 +521,179 @@ describe("enterprise scale clustering, dbt object classification, and dual-depth
     expect(dropSql).toContain("DROP MATERIALIZED VIEW IF EXISTS mart.mart_d;");
     expect(dropSql).toContain("DROP VIEW IF EXISTS stg.stg_b;");
     expect(dropSql).not.toContain("int.int_c");
+  });
+
+  it("supports extended object types, materialization exclusions, visual flags, and multi-dialect DROP scripts", () => {
+    for (const nt of [
+      "dynamic_table",
+      "function",
+      "procedure",
+      "stream",
+      "task",
+      "stage",
+      "dbt_analysis",
+      "dbt_saved_query",
+    ] as const) {
+      expect(NODE_TYPE_META[nt]).toBeDefined();
+    }
+    for (const mat of [
+      "dynamic_table",
+      "streaming_table",
+      "microbatch",
+      "transient_table",
+      "temp_table",
+      "temp_view",
+      "secure_view",
+      "external_table",
+      "foreign_table",
+      "iceberg_table",
+      "unlogged_table",
+      "interface_view",
+      "materialized_table",
+      "remote_table",
+      "summary",
+      "analysis",
+      "saved_query",
+      "table_function",
+      "macro",
+      "procedure",
+      "stream",
+      "task",
+      "stage",
+    ]) {
+      expect(MATERIALIZATION_META[mat]).toBeDefined();
+    }
+
+    expect(isVirtualMaterialization("ephemeral")).toBe(true);
+    expect(isVirtualMaterialization("temp_table")).toBe(true);
+    expect(isVirtualMaterialization("transient_table")).toBe(true);
+    expect(isVirtualMaterialization("table")).toBe(false);
+    expect(isPersistentAutoMaterialization("dynamic_table")).toBe(true);
+    expect(isPersistentAutoMaterialization("streaming_table")).toBe(true);
+    expect(isPersistentAutoMaterialization("incremental")).toBe(true);
+    expect(isPersistentAutoMaterialization("summary")).toBe(true);
+    expect(isPersistentAutoMaterialization("view")).toBe(false);
+
+    const extGraph: DataFlowGraph = {
+      ...SAMPLE_GRAPH,
+      dialect: "snowflake",
+      nodes: [
+        {
+          id: "raw.st1",
+          label: "st1",
+          full_name: "raw.st1",
+          type: "stage",
+          database: "",
+          schema: "raw",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "stage" },
+        },
+        {
+          id: "raw.sm1",
+          label: "sm1",
+          full_name: "raw.sm1",
+          type: "stream",
+          database: "",
+          schema: "raw",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "stream" },
+        },
+        {
+          id: "gold.dt1",
+          label: "dt1",
+          full_name: "gold.dt1",
+          type: "dynamic_table",
+          database: "",
+          schema: "gold",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "dynamic_table", target_lag: "1 minute" },
+        },
+        {
+          id: "gold.mv1",
+          label: "mv1",
+          full_name: "gold.mv1",
+          type: "materialized_view",
+          database: "",
+          schema: "gold",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "materialized_view" },
+        },
+        {
+          id: "gold.anl1",
+          label: "anl1",
+          full_name: "gold.anl1",
+          type: "dbt_analysis",
+          database: "",
+          schema: "gold",
+          folder: "",
+          definition: null,
+          description: "",
+          tags: [],
+          metadata: { materialized: "analysis" },
+        },
+      ],
+      edges: [
+        { source: "raw.st1", target: "raw.sm1", kind: "dependency" },
+        { source: "raw.sm1", target: "gold.dt1", kind: "dependency" },
+        { source: "gold.dt1", target: "gold.mv1", kind: "dependency" },
+        { source: "gold.mv1", target: "gold.anl1", kind: "dependency" },
+      ],
+    };
+
+    const filtered = filterAndFocusGraph(
+      extGraph,
+      {
+        showCtes: true,
+        hideOrphans: false,
+        highlightCycles: false,
+        types: [],
+        excludedMaterializations: ["analysis", "stage"],
+        database: "",
+        folder: "",
+        mainDb: "",
+        layout: "LR",
+        groupBySchema: false,
+        showColumnEdges: false,
+        zenMode: false,
+      },
+      [],
+      null,
+    );
+    expect(filtered.nodes.map((n) => n.id)).toEqual(["raw.sm1", "gold.dt1", "gold.mv1"]);
+
+    const sfDrop = computeDropScript(extGraph, ["raw.st1"], { dialect: "snowflake" });
+    expect(sfDrop).toContain("DROP MATERIALIZED VIEW IF EXISTS gold.mv1;");
+    expect(sfDrop).toContain("DROP DYNAMIC TABLE IF EXISTS gold.dt1;");
+    expect(sfDrop).toContain("DROP STREAM IF EXISTS raw.sm1;");
+    expect(sfDrop).toContain("DROP STAGE IF EXISTS raw.st1;");
+    expect(sfDrop).not.toContain("anl1");
+
+    const denodoGraph: DataFlowGraph = {
+      ...extGraph,
+      dialect: "denodo",
+      nodes: [
+        { ...extGraph.nodes[0], id: "dm.iv1", full_name: "dm.iv1", type: "view", metadata: { materialized: "interface_view" } },
+        { ...extGraph.nodes[0], id: "dm.sm1", full_name: "dm.sm1", type: "dynamic_table", metadata: { materialized: "summary" } },
+        { ...extGraph.nodes[0], id: "dm.mt1", full_name: "dm.mt1", type: "table", metadata: { materialized: "materialized_table" } },
+      ],
+      edges: [],
+    };
+    const vqlDrop = computeDropScript(denodoGraph, ["dm.iv1", "dm.sm1", "dm.mt1"], { dialect: "denodo" });
+    expect(vqlDrop).toContain("DROP INTERFACE VIEW IF EXISTS dm.iv1;");
+    expect(vqlDrop).toContain("DROP SUMMARY IF EXISTS dm.sm1;");
+    expect(vqlDrop).toContain("DROP MATERIALIZED TABLE IF EXISTS dm.mt1;");
   });
 });
 

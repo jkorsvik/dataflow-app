@@ -462,9 +462,22 @@ GROUP BY id
             "semantic",
             "metric",
             "exposure",
+            "analysis",
+            "saved_query",
         ] {
             assert!(layers.contains(expected), "missing dbt layer: {expected}");
         }
+        assert!(bg
+            .nodes
+            .iter()
+            .any(|n| n.id == "model.nordic_bank.mart_fraud_realtime_alerts"
+                && n.metadata.get("materialized").and_then(|v| v.as_str())
+                    == Some("dynamic_table")));
+        assert!(bg
+            .nodes
+            .iter()
+            .any(|n| n.id == "model.nordic_bank.int_credit_pd_scoring"
+                && n.metadata.get("language").and_then(|v| v.as_str()) == Some("python")));
 
         let rv = bg
             .nodes
@@ -521,8 +534,17 @@ GROUP BY id
             .find(|s| s.id == "snowflake_medallion")
             .unwrap();
         let sg = parse_content(&sf.content, Dialect::Snowflake, "snowflake_medallion.sql").unwrap();
-        assert!(sg.nodes.len() >= 18);
+        assert!(sg.nodes.len() >= 25);
         assert!(sg.edges.iter().any(|e| !e.column_lineage.is_empty()));
+        assert!(sg.nodes.iter().any(|n| n.node_type == NodeType::Stage));
+        assert!(sg.nodes.iter().any(|n| n.node_type == NodeType::Stream));
+        assert!(sg.nodes.iter().any(|n| n.node_type == NodeType::Task));
+        assert!(sg
+            .nodes
+            .iter()
+            .any(|n| n.node_type == NodeType::DynamicTable));
+        assert!(sg.nodes.iter().any(|n| n.node_type == NodeType::Procedure));
+        assert!(sg.nodes.iter().any(|n| n.node_type == NodeType::Function));
 
         let bq = samples
             .iter()
@@ -531,5 +553,69 @@ GROUP BY id
         let bqg = parse_content(&bq.content, Dialect::Bigquery, "bigquery_clickstream.sql").unwrap();
         assert!(bqg.nodes.len() >= 16);
         assert!(bqg.edges.iter().any(|e| !e.column_lineage.is_empty()));
+    }
+
+    #[test]
+    fn parses_extended_object_types_and_drop_keywords() {
+        let sf_sql = r#"
+            CREATE OR REPLACE STAGE raw.s3_stage URL = 's3://corp/raw/';
+            CREATE TABLE raw.events (id INT, amt FLOAT);
+            COPY INTO raw.events FROM @raw.s3_stage;
+            CREATE STREAM raw.events_stm ON TABLE raw.events;
+            CREATE TRANSIENT TABLE silver.stg_ev (id INT, amt FLOAT) AS SELECT id, amt FROM raw.events_stm;
+            CREATE TASK silver.tsk_merge SCHEDULE = '5 MINUTE'
+              WHEN SYSTEM$STREAM_HAS_DATA('raw.events_stm')
+              AS MERGE INTO gold.fct_ev AS t USING silver.stg_ev AS s ON t.id = s.id
+                 WHEN MATCHED THEN UPDATE SET t.amt = s.amt
+                 WHEN NOT MATCHED THEN INSERT (id, amt) VALUES (s.id, s.amt);
+            CREATE DYNAMIC TABLE gold.dt_rev TARGET_LAG = '1 minute' AS SELECT id, amt FROM gold.fct_ev;
+            CREATE SECURE MATERIALIZED VIEW gold.mv_rev AS SELECT id, amt FROM gold.dt_rev;
+            COMMENT ON MATERIALIZED VIEW gold.mv_rev IS 'Fast rev';
+        "#;
+        let sg = parse_content(sf_sql, Dialect::Snowflake, "sf.sql").unwrap();
+        let drop_sf = generate_drop_script(
+            sg.clone(),
+            vec!["raw.s3_stage".to_string()],
+            Some(false),
+            Some(true),
+            Some("snowflake".to_string()),
+        )
+        .unwrap();
+        assert!(drop_sf.contains("DROP MATERIALIZED VIEW IF EXISTS gold.mv_rev;"));
+        assert!(drop_sf.contains("DROP DYNAMIC TABLE IF EXISTS gold.dt_rev;"));
+        assert!(drop_sf.contains("DROP TASK IF EXISTS silver.tsk_merge;"));
+        assert!(drop_sf.contains("DROP STREAM IF EXISTS raw.events_stm;"));
+        assert!(drop_sf.contains("DROP STAGE IF EXISTS raw.s3_stage;"));
+        let fct = sg.nodes.iter().find(|n| n.id == "gold.fct_ev").unwrap();
+        assert_eq!(
+            fct.metadata.get("incremental_strategy").and_then(|v| v.as_str()),
+            Some("merge")
+        );
+
+        let vql = r#"
+            CREATE DATASOURCE JDBC ds1;
+            CREATE WRAPPER JDBC w1 DATASOURCENAME = ds1;
+            CREATE TABLE raw.bv1 (id:int, amt:double) CACHE FULL ADD SEARCHMETHOD bv1 (WRAPPER (jdbc w1));
+            CREATE INTERFACE VIEW dm.iv1 (id:int) AS SELECT id FROM raw.bv1;
+            CREATE MATERIALIZED TABLE dm.mt1 (id:int) AS SELECT id FROM raw.bv1;
+            CREATE SUMMARY dm.sm1 (id:int, tot:double) AS SELECT id, SUM(amt) AS tot FROM raw.bv1 GROUP BY id;
+            CREATE VQL PROCEDURE dm.sp1 () AS (SELECT id FROM dm.sm1);
+        "#;
+        let vg = parse_content(vql, Dialect::Denodo, "test.vql").unwrap();
+        let bv1 = vg.nodes.iter().find(|n| n.id == "raw.bv1").unwrap();
+        assert_eq!(bv1.metadata.get("cache_mode").and_then(|v| v.as_str()), Some("full"));
+        let drop_vql = generate_drop_script(
+            vg,
+            vec!["raw.bv1".to_string()],
+            Some(false),
+            Some(true),
+            Some("denodo".to_string()),
+        )
+        .unwrap();
+        assert!(drop_vql.contains("DROP INTERFACE VIEW IF EXISTS dm.iv1;"));
+        assert!(drop_vql.contains("DROP MATERIALIZED TABLE IF EXISTS dm.mt1;"));
+        assert!(drop_vql.contains("DROP SUMMARY IF EXISTS dm.sm1;"));
+        assert!(drop_vql.contains("DROP PROCEDURE IF EXISTS dm.sp1;"));
+        assert!(!drop_vql.contains("DROP DATASOURCE"));
     }
 }

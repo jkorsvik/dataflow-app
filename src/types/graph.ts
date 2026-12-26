@@ -20,6 +20,12 @@ export type NodeType =
   | "table"
   | "view"
   | "materialized_view"
+  | "dynamic_table"
+  | "function"
+  | "procedure"
+  | "stream"
+  | "task"
+  | "stage"
   | "cte"
   | "datasource"
   | "wrapper"
@@ -28,8 +34,10 @@ export type NodeType =
   | "dbt_source"
   | "dbt_seed"
   | "dbt_snapshot"
+  | "dbt_analysis"
   | "dbt_exposure"
   | "dbt_metric"
+  | "dbt_saved_query"
   | "dbt_semantic_model"
   | "external"
   | "unknown";
@@ -174,6 +182,7 @@ export interface FilterState {
   classes?: string[];
   excludedClasses?: string[];
   materializations?: string[];
+  excludedMaterializations?: string[];
   databases?: string[];
   excludedDatabases?: string[];
   schemas?: string[];
